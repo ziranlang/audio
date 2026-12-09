@@ -3,7 +3,7 @@
     "file": "bundle.tar",
     "sha256": "47bdaa699533dcb3956db32475e9cb503cb970c379cf5dc9800738168577722b"
   },
-  "commit": "dacf2767b80a13ab6ce419051965ea9944f773a5",
+  "commit": "58a3daf793c72d5ed6a63ace2eb61d531211b17b",
   "dependencies": {},
   "dirty": false,
   "entries": {
@@ -61,7 +61,7 @@
       },
       "file": "audio.zx",
       "interface": "audio.zx.d.ts",
-      "interface_sha256": "5558f4f18f4310b59f2786a66099fd5fe12bb5b8e6d9e049b7170b0d6d372d7c",
+      "interface_sha256": "dd2bc59fadaff1ba9f6cd04b503d28f154fe8be93116689b5563e06145de0951",
       "kind": "library",
       "sha256": "9b4c909dbaff4114003fc49ccaf73efd731d6ff22d0aa0748daf5e4699153ae4",
       "source": "audio.ts"
@@ -81,8 +81,8 @@
   },
   "name": "ziran/audio",
   "toolchain": {
-    "commit": "1a059284ec251edfa8d3bcfc162030fd0c67c3d0",
-    "compiler_sha256": "4f0f125970f2e1a364e2ab611c3a9ca18dc7bed4359a3b8c8d39aa0eb25c7edb",
+    "commit": "39b6b8b54309910287eb9a9ae21ae36cfbe7ecb0",
+    "compiler_sha256": "8807df313b44eb0c10745836a459ab4c3150498c7eb6cc76f0befff30ca21866",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
