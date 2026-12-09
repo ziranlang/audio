@@ -1,0 +1,87 @@
+{
+  "bundle": {
+    "file": "bundle.tar",
+    "sha256": "175fb77a09737151f8350f70b45b156e399c7bc642231bab1f5d367b3e6dfe34"
+  },
+  "commit": "af41f1549833f37471b077a009b2291d89e39e2b",
+  "dependencies": {},
+  "dirty": false,
+  "entries": {
+    "audio": {
+      "api": {
+        "entry": -1,
+        "functions": 12,
+        "modules": [
+          {
+            "exports": [
+              {
+                "name": "duration",
+                "type": "(arg0: { \"mime\": string; \"__ziranResource\": number; }) => number"
+              },
+              {
+                "name": "setVolume",
+                "type": "(arg0: number, arg1: number) => void"
+              },
+              {
+                "name": "isPlaying",
+                "type": "(arg0: number) => boolean"
+              },
+              {
+                "name": "stopAll",
+                "type": "() => void"
+              },
+              {
+                "name": "resume",
+                "type": "(arg0: number) => void"
+              },
+              {
+                "name": "pause",
+                "type": "(arg0: number) => void"
+              },
+              {
+                "name": "stop",
+                "type": "(arg0: number) => void"
+              },
+              {
+                "name": "playSequence",
+                "type": "(arg0: Array<{ \"silence\"?: number; \"duration\"?: number; \"start\"?: number; \"sound\"?: { \"mime\": string; \"__ziranResource\": number; }; }>, arg1?: { \"loop\"?: boolean; \"volume\"?: number; } | void) => number"
+              },
+              {
+                "name": "play",
+                "type": "(arg0: { \"mime\": string; \"__ziranResource\": number; }, arg1?: { \"loop\"?: boolean; \"volume\"?: number; } | void) => number"
+              }
+            ],
+            "id": "audio.ts"
+          }
+        ],
+        "services": [
+          "audio"
+        ],
+        "view": -1
+      },
+      "file": "audio.zx",
+      "interface": "audio.zx.d.ts",
+      "interface_sha256": "5558f4f18f4310b59f2786a66099fd5fe12bb5b8e6d9e049b7170b0d6d372d7c",
+      "kind": "library",
+      "sha256": "9b4c909dbaff4114003fc49ccaf73efd731d6ff22d0aa0748daf5e4699153ae4",
+      "source": "audio.ts"
+    }
+  },
+  "format": 1,
+  "hosts": {
+    "files": {
+      "decode.c": "b7509140a9d85f3021a0fd87eea751c9499ac0c1ed9fc30239b038ced21d7856",
+      "decode.h": "6dfa87e836e29464bb4f469488b28777c6ff90fabfec1b922b812f1c510a7c93",
+      "native.c": "3578cbc41aa2b56c879d1e66ff5d55f4955f89b7dcfea27cf2f24b793b6b37a2",
+      "service.json": "ddc296397088be5d18838e73fc29288b856d45c9b81bfec2cdfea424c12cd474"
+    },
+    "service": "service.json"
+  },
+  "name": "ziran/audio",
+  "toolchain": {
+    "commit": "f8fec3a473e1a28fd75a97db0fb7801416b8885e",
+    "compiler_sha256": "52ae45408b2c76d76cae796829e852a606cd6381c60ad86050166521f27675f0",
+    "repository": "ziran/tao",
+    "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
+  }
+}
