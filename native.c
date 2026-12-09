@@ -1,8 +1,8 @@
 /*
  * The native audio service: decodes imported sounds once, mixes every
  * playing voice in its own thread and writes 48 kHz stereo float to
- * PulseAudio. The output stream opens on the first sound, so silent programs
- * never connect to the sound server.
+ * the platform's sound output (PulseAudio, or AAudio on Android). The output
+ * stream opens on the first sound, so silent programs never touch audio.
  */
 #include "decode.h"
 
@@ -11,8 +11,12 @@
 
 #include <math.h>
 #include <pthread.h>
+#ifdef __ANDROID__
+#include "android_sink.h"
+#else
 #include <pulse/error.h>
 #include <pulse/simple.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,7 +54,11 @@ typedef struct {
   pthread_cond_t wake;
   pthread_t thread;
   int started, closing, broken;
+#ifdef __ANDROID__
+  Sink *stream;
+#else
   pa_simple *stream;
+#endif
   Voice *voices;
   int next_id;
   Sound *sounds;
@@ -134,9 +142,14 @@ static void *mixer(void *state) {
     mix_block(audio, block);
     pthread_mutex_unlock(&audio->lock);
 
+#ifdef __ANDROID__
+    if (!sink_write(audio->stream, block, sizeof block / sizeof *block)) {
+      fprintf(stderr, "audio: sound output failed\n");
+#else
     int error = 0;
     if (pa_simple_write(audio->stream, block, sizeof block, &error) < 0) {
       fprintf(stderr, "audio: sound output failed: %s\n", pa_strerror(error));
+#endif
       pthread_mutex_lock(&audio->lock);
       audio->broken = 1;
       while (audio->voices) {
@@ -153,6 +166,16 @@ static int start(Audio *audio) {
   if (audio->started) {
     return !audio->broken;
   }
+#ifdef __ANDROID__
+  const char *problem = NULL;
+  audio->started = 1;
+  if (!sink_open(&audio->stream, &problem)) {
+    fprintf(stderr, "audio: cannot open sound output%s%s\n", problem ? ": " : "",
+            problem ? problem : "");
+    audio->broken = 1;
+    return 0;
+  }
+#else
   static const pa_sample_spec format = {
       .format = PA_SAMPLE_FLOAT32LE, .rate = AUDIO_RATE, .channels = AUDIO_CHANNELS};
   uint32_t latency = (uint32_t)(AUDIO_RATE * AUDIO_CHANNELS * sizeof(float) / 20);
@@ -170,8 +193,13 @@ static int start(Audio *audio) {
     audio->broken = 1;
     return 0;
   }
+#endif
   if (pthread_create(&audio->thread, NULL, mixer, audio)) {
+#ifdef __ANDROID__
+    sink_close(audio->stream);
+#else
     pa_simple_free(audio->stream);
+#endif
     audio->stream = NULL;
     audio->broken = 1;
     return 0;
@@ -415,8 +443,12 @@ static void dispose(void *state) {
   pthread_mutex_unlock(&audio->lock);
   if (audio->stream) {
     pthread_join(audio->thread, NULL);
+#ifdef __ANDROID__
+    sink_close(audio->stream);
+#else
     pa_simple_drain(audio->stream, NULL);
     pa_simple_free(audio->stream);
+#endif
   }
   while (audio->voices) {
     finish(&audio->voices);

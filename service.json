@@ -3,5 +3,9 @@
   "native": {
     "sources": ["native.c", "decode.c"],
     "packages": ["opusfile", "samplerate", "libpulse-simple"]
+  },
+  "android": {
+    "sources": ["native.c", "decode.c", "android_sink.c"],
+    "packages": []
   }
 }
