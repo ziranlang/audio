@@ -6,6 +6,7 @@
   "dependencies": {},
   "hosts": {
     "service": "service.json",
+    "link_service": true,
     "include": ["native.c", "decode.c", "decode.h"]
   }
 }

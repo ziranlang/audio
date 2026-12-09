@@ -6,8 +6,8 @@
  */
 #include "decode.h"
 
-#include "../host/services.h"
-#include "../../src/zx/json.h"
+#include "services.h"
+#include "zx/json.h"
 
 #include <math.h>
 #include <pthread.h>
