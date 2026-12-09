@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+
+# Builds the pinned Opus stack (libogg 1.3.5, Opus 1.5.2, opusfile 0.12) and
+# libsamplerate 0.2.2 as static libraries for the Android ABIs into the
+# Android dependency root, whose pkg-config metadata android/packages.sh
+# resolves for links. The versions match the workstation packages the native
+# audio service links, so decoding behaves the same on both platforms.
+root=$PWD
+cache=$root/build/dependencies/android-audio
+deps=${ZIRAN_ANDROID_DEPS:-$root/build/android-deps}
+case "$deps" in /*) ;; *) deps=$root/$deps ;; esac
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
+ndk=${ANDROID_NDK_HOME:-$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1)}
+toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+test -d "$toolchain" || { echo "Android NDK not found under $sdk/ndk" >&2; exit 1; }
+
+fetch() {
+    name=$1
+    url=$2
+    digest=$3
+    archive=$cache/$name
+    mkdir -p "$cache"
+    if [ ! -f "$archive" ]; then
+        curl -fsSL -o "$archive.download" "$url"
+        mv "$archive.download" "$archive"
+    fi
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+}
+
+unpack() {
+    archive=$1
+    source=$2
+    if [ ! -f "$source/configure" ]; then
+        mkdir -p "$source"
+        case "$archive" in
+            *.tar.xz) tar -xJf "$archive" --strip-components=1 -C "$source" ;;
+            *) tar -xzf "$archive" --strip-components=1 -C "$source" ;;
+        esac
+    fi
+}
+
+fetch opus-1.5.2.tar.gz \
+    https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
+    65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+fetch libogg-1.3.5.tar.xz \
+    https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.xz \
+    c4d91be36fc8e54deae7575241e03f4211eb102afb3fc0775fbbc1b740016705
+fetch opusfile-0.12.tar.gz \
+    https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz \
+    118d8601c12dd6a44f52423e68ca9083cc9f2bfe72da7a8c1acb22a80ae3550b
+fetch libsamplerate-0.2.2.tar.xz \
+    https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2.tar.xz \
+    3258da280511d24b49d6b08615bbe824d0cacc9842b0e4caf11c52cf2b043893
+
+for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
+    case "$abi" in
+        armeabi-v7a) host=arm-linux-androideabi; cc=armv7a-linux-androideabi21-clang ;;
+        arm64-v8a) host=aarch64-linux-android; cc=aarch64-linux-android21-clang ;;
+        *) echo "unsupported Android ABI: $abi" >&2; exit 1 ;;
+    esac
+    prefix=$deps/$abi
+    export PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig:$prefix/share/pkgconfig
+    export PKG_CONFIG_SYSROOT_DIR=
+    export PKG_CONFIG_PATH=
+    PATH=$toolchain:$PATH
+    CC="$toolchain/$cc" AR=llvm-ar RANLIB=llvm-ranlib
+    export CC AR RANLIB PATH
+
+    build() {
+        archive=$cache/$1
+        source=$cache/$1-source
+        tree=$cache/$abi/$1
+        shift
+        unpack "$archive" "$source"
+        if [ ! -f "$tree/config.status" ]; then
+            mkdir -p "$tree"
+            cd "$tree" && "$source/configure" --host=$host \
+                --prefix="$prefix" --enable-static --disable-shared \
+                --with-pic --quiet "$@"
+        fi
+        make -C "$tree" -j2
+        make -C "$tree" install
+        cd "$root"
+    }
+
+    build libogg-1.3.5.tar.xz --disable-doc
+    build opus-1.5.2.tar.gz --disable-doc --disable-extra-programs
+    build opusfile-0.12.tar.gz --disable-doc --disable-examples \
+        --disable-http
+    build libsamplerate-0.2.2.tar.xz --disable-fftw
+    unset CC AR RANLIB
+    unset PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_PATH
+done
+echo "Android audio dependencies ready under $deps"

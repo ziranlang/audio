@@ -6,6 +6,6 @@
   },
   "android": {
     "sources": ["native.c", "decode.c", "android_sink.c"],
-    "packages": []
+    "packages": ["opusfile", "samplerate"]
   }
 }

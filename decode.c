@@ -1,27 +1,13 @@
 #include "decode.h"
 
-#if defined(__has_include)
-#if __has_include(<opusfile.h>)
-#define HAVE_OPUS 1
-#endif
-#if __has_include(<samplerate.h>)
-#define HAVE_SAMPLERATE 1
-#endif
-#endif
-
-#ifdef HAVE_OPUS
 #include <opusfile.h>
-#endif
-#ifdef HAVE_SAMPLERATE
 #include <samplerate.h>
-#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MAX_FRAMES (AUDIO_RATE * 60 * 30)
 
-#ifdef HAVE_OPUS
 static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out) {
   int error = 0;
   OggOpusFile *file = op_open_memory(bytes, length, &error);
@@ -70,7 +56,6 @@ static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out)
   out->frames = frames;
   return 1;
 }
-#endif
 
 static uint32_t little32(const unsigned char *p) {
   return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
@@ -166,7 +151,6 @@ static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) 
     free(source);
     return 0;
   }
-#ifdef HAVE_SAMPLERATE
   SRC_DATA conversion = {.data_in = source,
                          .data_out = samples,
                          .input_frames = (long)frames,
@@ -181,31 +165,11 @@ static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) 
   out->samples = samples;
   out->frames = (size_t)conversion.output_frames_gen;
   return 1;
-#else
-  /* Linear interpolation when libsamplerate is not linked in. */
-  size_t out_frames = (size_t)((double)(frames - 1) * ratio);
-  for (size_t i = 0; i < out_frames; i++) {
-    double position = (double)i / ratio;
-    size_t left = (size_t)position;
-    float part = (float)(position - (double)left);
-    for (int channel = 0; channel < AUDIO_CHANNELS; channel++) {
-      float a = source[left * AUDIO_CHANNELS + channel];
-      float b = source[(left + 1) * AUDIO_CHANNELS + channel];
-      samples[i * AUDIO_CHANNELS + channel] = a + (b - a) * part;
-    }
-  }
-  free(source);
-  out->samples = samples;
-  out->frames = out_frames;
-  return 1;
-#endif
 }
 
 int audio_decode(const unsigned char *bytes, size_t length, AudioPcm *out) {
-#ifdef HAVE_OPUS
   if (length >= 4 && !memcmp(bytes, "OggS", 4)) {
     return decode_opus(bytes, length, out);
   }
-#endif
   return decode_wav(bytes, length, out);
 }
