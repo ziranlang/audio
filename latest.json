@@ -1,9 +1,9 @@
 {
   "bundle": {
     "file": "bundle.tar",
-    "sha256": "175fb77a09737151f8350f70b45b156e399c7bc642231bab1f5d367b3e6dfe34"
+    "sha256": "c647ecbda9ac8355aaaaa701832b8c782d35322e79370effc2d78f58f859795b"
   },
-  "commit": "af41f1549833f37471b077a009b2291d89e39e2b",
+  "commit": "1f8dd2fc7397cea61580504cdbaf6b7940da77d5",
   "dependencies": {},
   "dirty": false,
   "entries": {
@@ -72,15 +72,16 @@
     "files": {
       "decode.c": "b7509140a9d85f3021a0fd87eea751c9499ac0c1ed9fc30239b038ced21d7856",
       "decode.h": "6dfa87e836e29464bb4f469488b28777c6ff90fabfec1b922b812f1c510a7c93",
-      "native.c": "3578cbc41aa2b56c879d1e66ff5d55f4955f89b7dcfea27cf2f24b793b6b37a2",
+      "native.c": "59ebf874525a1d4ea7b3b9ca756061787ba48737954d33a3b158e28ba4de42bd",
       "service.json": "ddc296397088be5d18838e73fc29288b856d45c9b81bfec2cdfea424c12cd474"
     },
+    "link_service": true,
     "service": "service.json"
   },
   "name": "ziran/audio",
   "toolchain": {
-    "commit": "f8fec3a473e1a28fd75a97db0fb7801416b8885e",
-    "compiler_sha256": "52ae45408b2c76d76cae796829e852a606cd6381c60ad86050166521f27675f0",
+    "commit": "228c0359e4b04470554fd22543ed10c06c416f51",
+    "compiler_sha256": "92c603e3f1365203606878d9afd2947346f487a46ee66cd834b4427530241799",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
