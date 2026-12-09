@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "name": "ziran/audio",
+  "description": "Sound playback for Tao applications: Opus and WAV, mixed voices.",
+  "entries": {"audio": {"source": "audio.ts", "kind": "library"}},
+  "dependencies": {},
+  "hosts": {
+    "service": "service.json",
+    "include": ["native.c", "decode.c", "decode.h"]
+  }
+}

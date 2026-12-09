@@ -1,3 +1,4 @@
-build/
-backup/
-ziran.local.toml
+/build/
+/node_modules/
+__pycache__/
+*.pyc
