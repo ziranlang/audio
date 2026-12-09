@@ -3,7 +3,7 @@
     "file": "bundle.tar",
     "sha256": "47bdaa699533dcb3956db32475e9cb503cb970c379cf5dc9800738168577722b"
   },
-  "commit": "58a3daf793c72d5ed6a63ace2eb61d531211b17b",
+  "commit": "4d4d2ce46a21f4e15d4ee9f8700dbef9c7376ee5",
   "dependencies": {},
   "dirty": false,
   "entries": {
@@ -44,11 +44,11 @@
               },
               {
                 "name": "playSequence",
-                "type": "(arg0: Array<{ \"silence\"?: number; \"duration\"?: number; \"start\"?: number; \"sound\"?: { \"mime\": string; \"__ziranResource\": number; }; }>, arg1?: { \"loop\"?: boolean; \"volume\"?: number; } | void) => number"
+                "type": "(arg0: Array<{ \"silence\"?: number; \"duration\"?: number; \"start\"?: number; \"sound\"?: { \"mime\": string; \"__ziranResource\": number; }; }>, arg1?: { \"loop\"?: boolean; \"volume\"?: number; } | undefined) => number"
               },
               {
                 "name": "play",
-                "type": "(arg0: { \"mime\": string; \"__ziranResource\": number; }, arg1?: { \"loop\"?: boolean; \"volume\"?: number; } | void) => number"
+                "type": "(arg0: { \"mime\": string; \"__ziranResource\": number; }, arg1?: { \"loop\"?: boolean; \"volume\"?: number; } | undefined) => number"
               }
             ],
             "id": "audio.ts"
@@ -61,9 +61,9 @@
       },
       "file": "audio.zx",
       "interface": "audio.zx.d.ts",
-      "interface_sha256": "dd2bc59fadaff1ba9f6cd04b503d28f154fe8be93116689b5563e06145de0951",
+      "interface_sha256": "402a53099739ef147702a6734a867441b0171bdbebec5a53c8ba2a224c6af48b",
       "kind": "library",
-      "sha256": "9b4c909dbaff4114003fc49ccaf73efd731d6ff22d0aa0748daf5e4699153ae4",
+      "sha256": "026c4696f2094e45baa96ae7b94740d10045afdb2209eca0016f4428406130ad",
       "source": "audio.ts"
     }
   },
@@ -81,8 +81,8 @@
   },
   "name": "ziran/audio",
   "toolchain": {
-    "commit": "39b6b8b54309910287eb9a9ae21ae36cfbe7ecb0",
-    "compiler_sha256": "8807df313b44eb0c10745836a459ab4c3150498c7eb6cc76f0befff30ca21866",
+    "commit": "62c1729ab6dea8c62a016c5e832598587e6605b0",
+    "compiler_sha256": "c76d86d2ce6106757d34e4fcce530e9e6c609cd65d0e76f847e9b61453833516",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
