@@ -44,8 +44,48 @@ export function play(sound: Resource, options: PlayOptions = {}): number {
   return result !== undefined && typeof result.id === "number" ? result.id : 0;
 }
 
+/** One part of a sequence: a range of a sound, or a pause. Times in seconds. */
+export interface Part {
+  sound?: Resource;
+  /** Where to start in the sound. */
+  start?: number;
+  /** How much of the sound to play; to its end when omitted. */
+  duration?: number;
+  /** A pause instead of a sound. */
+  silence?: number;
+}
+
+/** Plays PARTS one after another as a single voice, such as narration. */
+export function playSequence(parts: Part[], options: PlayOptions = {}): number {
+  const request: Record<string, unknown>[] = parts.map((part) =>
+    part.sound === undefined
+      ? { silence: part.silence === undefined ? 0 : part.silence }
+      : {
+          sound: part.sound.__ziranResource,
+          start: part.start === undefined ? 0 : part.start,
+          duration: part.duration === undefined ? -1 : part.duration
+        }
+  );
+  const result = call({
+    op: "sequence",
+    parts: request,
+    volume: options.volume === undefined ? 1 : options.volume,
+    loop: options.loop === true
+  });
+  return result !== undefined && typeof result.id === "number" ? result.id : 0;
+}
+
 export function stop(voice: number) {
   call({ op: "stop", id: voice });
+}
+
+/** Holds a voice where it is; resume continues it. */
+export function pause(voice: number) {
+  call({ op: "pause", id: voice });
+}
+
+export function resume(voice: number) {
+  call({ op: "resume", id: voice });
 }
 
 export function stopAll() {

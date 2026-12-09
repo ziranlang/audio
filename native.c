@@ -29,12 +29,18 @@ typedef struct Sound {
   struct Sound *next;
 } Sound;
 
+/* A part of a voice: FRAMES frames of SOUND from FIRST, or silence. */
+typedef struct {
+  Sound *sound;
+  size_t first, frames;
+} Part;
+
 typedef struct Voice {
   int id;
-  Sound *sound;
-  size_t position;
+  Part *parts;
+  size_t part_count, part, position;
   float volume;
-  int loop;
+  int loop, paused;
   struct Voice *next;
 } Voice;
 
@@ -60,7 +66,12 @@ static size_t pcm_bytes(const AudioPcm *pcm) {
 static void finish(Voice **at) {
   Voice *voice = *at;
   *at = voice->next;
-  voice->sound->users--;
+  for (size_t i = 0; i < voice->part_count; i++) {
+    if (voice->parts[i].sound) {
+      voice->parts[i].sound->users--;
+    }
+  }
+  free(voice->parts);
   free(voice);
 }
 
@@ -68,24 +79,32 @@ static void mix_block(Audio *audio, float *block) {
   memset(block, 0, BLOCK_FRAMES * AUDIO_CHANNELS * sizeof *block);
   for (Voice **at = &audio->voices; *at;) {
     Voice *voice = *at;
-    const AudioPcm *pcm = &voice->sound->pcm;
+    if (voice->paused) {
+      at = &voice->next;
+      continue;
+    }
     size_t done = 0;
     int ended = 0;
     while (done < BLOCK_FRAMES && !ended) {
-      size_t left = pcm->frames - voice->position;
+      const Part *part = &voice->parts[voice->part];
+      size_t left = part->frames - voice->position;
       size_t count = left < BLOCK_FRAMES - done ? left : BLOCK_FRAMES - done;
-      const float *from = pcm->samples + voice->position * AUDIO_CHANNELS;
-      float *to = block + done * AUDIO_CHANNELS;
-      for (size_t i = 0; i < count * AUDIO_CHANNELS; i++) {
-        to[i] += from[i] * voice->volume;
+      if (part->sound) {
+        const float *from =
+            part->sound->pcm.samples + (part->first + voice->position) * AUDIO_CHANNELS;
+        float *to = block + done * AUDIO_CHANNELS;
+        for (size_t i = 0; i < count * AUDIO_CHANNELS; i++) {
+          to[i] += from[i] * voice->volume;
+        }
       }
       voice->position += count;
       done += count;
-      if (voice->position >= pcm->frames) {
-        if (voice->loop && pcm->frames) {
-          voice->position = 0;
-        } else {
-          ended = 1;
+      if (voice->position >= part->frames) {
+        voice->position = 0;
+        voice->part++;
+        if (voice->part == voice->part_count) {
+          voice->part = 0;
+          ended = !voice->loop;
         }
       }
     }
@@ -250,9 +269,59 @@ static ZxValue reply(ZxRuntime *runtime, const char *format, double value) {
   return zx_utf8(runtime, text);
 }
 
+/*
+ * Fills VOICE from PARTS: {sound, start, duration} ranges in seconds, or
+ * {silence} seconds; the caller holds the lock. Returns a problem or NULL.
+ */
+static const char *sequence(Audio *audio, ZxRuntime *runtime, ZxValue parts,
+                            Voice *voice) {
+  if (parts.type != ZX_ARRAY || !parts.heap->length || parts.heap->length > 256) {
+    return "request";
+  }
+  voice->parts = calloc(parts.heap->length, sizeof *voice->parts);
+  if (!voice->parts) {
+    return "memory";
+  }
+  for (size_t i = 0; i < parts.heap->length; i++) {
+    ZxValue item = parts.heap->items[i];
+    double silence = number(field(runtime, item, "silence"), -1);
+    Part *part = &voice->parts[voice->part_count];
+    if (silence >= 0) {
+      if (silence > 60) {
+        return "request";
+      }
+      *part = (Part){NULL, 0, (size_t)(silence * AUDIO_RATE + 0.5)};
+    } else {
+      Sound *decoded = sound(audio, number(field(runtime, item, "sound"), -1));
+      if (!decoded) {
+        return "sound";
+      }
+      double begin = number(field(runtime, item, "start"), 0);
+      double length = number(field(runtime, item, "duration"), -1);
+      size_t first = begin > 0 ? (size_t)(begin * AUDIO_RATE + 0.5) : 0;
+      if (first > decoded->pcm.frames) {
+        first = decoded->pcm.frames;
+      }
+      size_t frames = decoded->pcm.frames - first;
+      if (length >= 0 && (size_t)(length * AUDIO_RATE + 0.5) < frames) {
+        frames = (size_t)(length * AUDIO_RATE + 0.5);
+      }
+      *part = (Part){decoded, first, frames};
+      decoded->users++;
+    }
+    voice->part_count++;
+  }
+  for (size_t i = 0; i < voice->part_count; i++) {
+    if (voice->parts[i].frames) {
+      return NULL;
+    }
+  }
+  return "request";
+}
+
 static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   Audio *audio = state;
-  if (input.type != ZX_STRING || input.heap->length > 4096) {
+  if (input.type != ZX_STRING || input.heap->length > 65536) {
     return zx_utf8(runtime, "{\"error\":\"request\"}");
   }
   ZxValue parsed = zx_json_parse(runtime, input, 1);
@@ -261,34 +330,57 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   ZxValue result = zx_utf8(runtime, "{}");
 
   pthread_mutex_lock(&audio->lock);
-  if (is(op, "play")) {
-    Sound *decoded = sound(audio, number(field(runtime, request, "sound"), -1));
+  if (is(op, "play") || is(op, "sequence")) {
     double volume = number(field(runtime, request, "volume"), 1);
-    if (!decoded) {
-      result = zx_utf8(runtime, "{\"error\":\"sound\"}");
-    } else if (!start(audio)) {
-      result = zx_utf8(runtime, "{\"error\":\"unavailable\"}");
-    } else {
-      Voice *voice = calloc(1, sizeof *voice);
-      if (!voice) {
-        result = zx_utf8(runtime, "{\"error\":\"memory\"}");
+    int loop = field(runtime, request, "loop").type == ZX_BOOLEAN &&
+               zx_truth(field(runtime, request, "loop"));
+    Voice *voice = calloc(1, sizeof *voice);
+    const char *problem = voice ? NULL : "memory";
+    if (voice && is(op, "play")) {
+      Sound *decoded = sound(audio, number(field(runtime, request, "sound"), -1));
+      voice->parts = decoded ? calloc(1, sizeof *voice->parts) : NULL;
+      if (!decoded) {
+        problem = "sound";
+      } else if (!voice->parts) {
+        problem = "memory";
       } else {
-        voice->id = ++audio->next_id;
-        voice->sound = decoded;
-        voice->volume = (float)(volume < 0 ? 0 : volume > 4 ? 4 : volume);
-        voice->loop = field(runtime, request, "loop").type == ZX_BOOLEAN &&
-                      zx_truth(field(runtime, request, "loop"));
+        voice->parts[0] = (Part){decoded, 0, decoded->pcm.frames};
+        voice->part_count = 1;
         decoded->users++;
-        voice->next = audio->voices;
-        audio->voices = voice;
-        pthread_cond_signal(&audio->wake);
-        result = reply(runtime, "{\"id\":%.0f}", voice->id);
       }
+    } else if (voice) {
+      problem = sequence(audio, runtime, field(runtime, request, "parts"), voice);
+    }
+    if (!problem && !start(audio)) {
+      problem = "unavailable";
+    }
+    if (problem) {
+      if (voice) {
+        Voice *list = voice;
+        voice->next = NULL;
+        finish(&list);
+      }
+      char text[48];
+      snprintf(text, sizeof text, "{\"error\":\"%s\"}", problem);
+      result = zx_utf8(runtime, text);
+    } else {
+      voice->id = ++audio->next_id;
+      voice->volume = (float)(volume < 0 ? 0 : volume > 4 ? 4 : volume);
+      voice->loop = loop;
+      voice->next = audio->voices;
+      audio->voices = voice;
+      pthread_cond_signal(&audio->wake);
+      result = reply(runtime, "{\"id\":%.0f}", voice->id);
     }
   } else if (is(op, "stop")) {
     Voice **at = find(audio, number(field(runtime, request, "id"), -1));
     if (at) {
       finish(at);
+    }
+  } else if (is(op, "pause") || is(op, "resume")) {
+    Voice **at = find(audio, number(field(runtime, request, "id"), -1));
+    if (at) {
+      (*at)->paused = is(op, "pause");
     }
   } else if (is(op, "stopAll")) {
     while (audio->voices) {

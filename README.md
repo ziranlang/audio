@@ -12,7 +12,9 @@ stop(voice);
 ```
 
 `play` starts a new voice and returns its number (0 when the sound cannot
-play). Voices mix together; `stop`, `stopAll`, `isPlaying` and `setVolume`
+play). `playSequence` plays parts one after another as a single voice: ranges
+of sounds (`{ sound, start, duration }` in seconds) and pauses
+(`{ silence }`), as narration composed from recorded clips needs. Voices mix together; `stop`, `stopAll`, `pause`, `resume`, `isPlaying` and `setVolume`
 control them, `loop: true` repeats a sound until stopped, and `duration`
 returns a sound's length in seconds.
 
