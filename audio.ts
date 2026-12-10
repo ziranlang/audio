@@ -1,6 +1,6 @@
 import { parseJson } from "ziran";
 import type { Resource } from "ziran";
-import { service } from "ziran/host";
+import { service } from "ziran";
 
 /*
  * Sound playback for imported Opus and WAV files. Each play starts its own
