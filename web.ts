@@ -27,12 +27,19 @@ type Command =
   | Control
   | { seconds: number }
   | { error: string }
+  | { op: "prepare"; sounds: number[]; duration: boolean }
   | { op: "decode"; id: number; bytes: number[] }
   | { op: "loadPoll"; id: number }
   | { op: "unload"; id: number };
 
 type Host = {
-  native(name: string): (request: string, lengths: number[]) => Command;
+  native(
+    name: string
+  ): (
+    request: string,
+    lengths: number[],
+    uploadLengths: Record<number, number>
+  ) => Command;
 };
 
 interface Voice {
@@ -46,31 +53,23 @@ interface Voice {
   paused: boolean;
 }
 
+interface PendingVoice {
+  paused: boolean;
+  volume?: number;
+}
+
 const rate = 48000;
+const decodedBudget = 256 * 1024 * 1024;
 
 export async function prepare(host: Host, resources: Resource[]) {
-  const sounds: (AudioBuffer | undefined)[] = [];
-  const lengths: number[] = Array(resources.length).fill(0);
-  const embedded = resources
-    .map((resource, index) => ({ resource, index }))
-    .filter(
-      ({ resource }) => resource.mime === "audio/ogg" || resource.mime === "audio/wav"
-    );
-  if (embedded.length && typeof OfflineAudioContext === "function") {
-    const decoder = new OfflineAudioContext(2, 1, rate);
-    for (const { resource, index } of embedded) {
-      try {
-        const sound = await decoder.decodeAudioData(resource.bytes.slice().buffer);
-        if (sound.length > 0) {
-          sounds[index] = sound;
-          lengths[index] = sound.length;
-        }
-      } catch {
-        // Undecodable resources have zero samples and fail the C sound check.
-      }
-    }
-  }
-
+  const sounds = new Map<number, AudioBuffer>();
+  const lengths: number[] = [];
+  const uploadLengths: Record<number, number> = {};
+  const preparing = new Map<number, Promise<void>>();
+  const pending = new Map<number, PendingVoice>();
+  const embeddedCount = resources.length;
+  let decodedLateBytes = 0;
+  let decoder: OfflineAudioContext | undefined;
   let context: AudioContext | undefined;
   let next = 0;
   let closed = false;
@@ -79,6 +78,59 @@ export async function prepare(host: Host, resources: Resource[]) {
   const downloaded = new Set<number>();
   const activation = new AbortController();
   const options = { capture: true, signal: activation.signal };
+
+  function scanResources() {
+    for (let index = lengths.length; index < resources.length; index++) {
+      const mime = resources[index]?.mime;
+      lengths.push(mime === "audio/ogg" || mime === "audio/wav" ? -1 : 0);
+    }
+  }
+
+  async function decodeBytes(bytes: Uint8Array): Promise<AudioBuffer | undefined> {
+    try {
+      decoder ??= new OfflineAudioContext(2, 1, rate);
+      const sound = await decoder.decodeAudioData(bytes.slice().buffer);
+      return sound.length > 0 ? sound : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function prepareSound(index: number): Promise<void> | undefined {
+    const active = preparing.get(index);
+    if (active !== undefined || lengths[index] !== -1) {
+      return active;
+    }
+    const task = decodeBytes(resources[index].bytes).then((sound) => {
+      preparing.delete(index);
+      if (closed) {
+        return;
+      }
+      lengths[index] = 0;
+      if (sound === undefined) {
+        return;
+      }
+      if (index >= embeddedCount) {
+        const size =
+          sound.length * sound.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+        if (decodedLateBytes + size > decodedBudget) {
+          return;
+        }
+        decodedLateBytes += size;
+      }
+      sounds.set(index, sound);
+      lengths[index] = sound.length;
+    });
+    preparing.set(index, task);
+    return task;
+  }
+
+  scanResources();
+  for (let index = 0; index < embeddedCount; index++) {
+    if (lengths[index] === -1) {
+      await prepareSound(index);
+    }
+  }
 
   function unlock(event: Event) {
     if (!event.isTrusted || closed || typeof AudioContext !== "function") {
@@ -109,45 +161,29 @@ export async function prepare(host: Host, resources: Resource[]) {
         release(voice);
       }
     }
-    sounds[id] = undefined;
-    lengths[id] = 0;
+    sounds.delete(id);
+    delete uploadLengths[id];
   }
 
   function decode(id: number, bytes: number[]) {
     loads.set(id, "pending");
-    if (typeof OfflineAudioContext !== "function") {
-      loads.set(id, "failed");
-      return { ok: true };
-    }
-    try {
-      const decoder = new OfflineAudioContext(2, 1, rate);
-      void decoder.decodeAudioData(new Uint8Array(bytes).buffer).then(
-        (sound) => {
-          if (closed || loads.get(id) !== "pending") {
-            return;
-          }
-          let frames = sound.length;
-          for (const index of downloaded) {
-            frames += lengths[index];
-          }
-          if (!sound.length || frames * 8 > 256 * 1024 * 1024) {
-            loads.set(id, "failed");
-            return;
-          }
-          sounds[id] = sound;
-          lengths[id] = sound.length;
-          downloaded.add(id);
-          loads.set(id, "ready");
-        },
-        () => {
-          if (!closed && loads.get(id) === "pending") {
-            loads.set(id, "failed");
-          }
-        }
-      );
-    } catch {
-      loads.set(id, "failed");
-    }
+    void decodeBytes(new Uint8Array(bytes)).then((sound) => {
+      if (closed || loads.get(id) !== "pending") {
+        return;
+      }
+      let frames = sound?.length ?? 0;
+      for (const index of downloaded) {
+        frames += uploadLengths[index];
+      }
+      if (sound === undefined || frames * 8 > decodedBudget) {
+        loads.set(id, "failed");
+        return;
+      }
+      sounds.set(id, sound);
+      uploadLengths[id] = sound.length;
+      downloaded.add(id);
+      loads.set(id, "ready");
+    });
     return { ok: true };
   }
 
@@ -182,7 +218,7 @@ export async function prepare(host: Host, resources: Resource[]) {
     let position = 0;
     for (const clip of voice.settings.clips) {
       const length = clip.frames / rate;
-      const buffer = sounds[clip.sound];
+      const buffer = sounds.get(clip.sound);
       if (buffer !== undefined && position + length > offset) {
         const skip = Math.max(offset - position, 0);
         const node = output.createBufferSource();
@@ -214,7 +250,7 @@ export async function prepare(host: Host, resources: Resource[]) {
     }
     if (clips.length === 1) {
       const clip = clips[0];
-      const buffer = sounds[clip.sound];
+      const buffer = sounds.get(clip.sound);
       if (buffer !== undefined) {
         const node = output.createBufferSource();
         node.buffer = buffer;
@@ -244,30 +280,28 @@ export async function prepare(host: Host, resources: Resource[]) {
     queue();
   }
 
-  function play(settings: Playback) {
-    if (
-      context === undefined ||
-      context.state === "closed" ||
-      next === Number.MAX_SAFE_INTEGER
-    ) {
+  function play(settings: Playback, id: number, paused = false) {
+    if (context === undefined || context.state === "closed") {
       return { error: "unavailable" };
     }
     const mixer = context.createGain();
     mixer.gain.value = settings.volume;
     mixer.connect(context.destination);
     const voice: Voice = {
-      id: ++next,
+      id,
       settings,
       mixer,
       sources: new Set(),
       duration: settings.clips.reduce((frames, clip) => frames + clip.frames, 0) / rate,
       started: 0,
       offset: 0,
-      paused: false
+      paused
     };
     voices.set(voice.id, voice);
     try {
-      start(voice);
+      if (!paused) {
+        start(voice);
+      }
       return { id: voice.id };
     } catch {
       release(voice);
@@ -277,25 +311,34 @@ export async function prepare(host: Host, resources: Resource[]) {
 
   function control(command: Control) {
     const voice = voices.get(command.id);
+    const waiting = pending.get(command.id);
     switch (command.op) {
       case "stopAll":
+        pending.clear();
         for (const active of voices.values()) {
           release(active);
         }
         break;
       case "stop":
+        pending.delete(command.id);
         if (voice !== undefined) {
           release(voice);
         }
         break;
       case "playing":
-        return { playing: voice !== undefined };
+        return { playing: voice !== undefined || waiting !== undefined };
       case "volume":
+        if (waiting !== undefined) {
+          waiting.volume = command.volume;
+        }
         if (voice !== undefined) {
           voice.mixer.gain.value = command.volume;
         }
         break;
       case "pause":
+        if (waiting !== undefined) {
+          waiting.paused = true;
+        }
         if (voice !== undefined && !voice.paused) {
           voice.offset += Math.max(voice.mixer.context.currentTime - voice.started, 0);
           if (voice.settings.loop) {
@@ -309,6 +352,9 @@ export async function prepare(host: Host, resources: Resource[]) {
         }
         break;
       case "resume":
+        if (waiting !== undefined) {
+          waiting.paused = false;
+        }
         if (voice !== undefined && voice.paused) {
           voice.paused = false;
           start(voice);
@@ -318,12 +364,47 @@ export async function prepare(host: Host, resources: Resource[]) {
     return {};
   }
 
+  function validate(request: string): Command {
+    return host.native("audio.webCommand")(request, lengths, uploadLengths);
+  }
+
+  function playWhenReady(
+    request: string,
+    command: Extract<Command, { op: "prepare" }>
+  ) {
+    if (
+      !command.duration &&
+      (context === undefined || next === Number.MAX_SAFE_INTEGER)
+    ) {
+      return { error: "unavailable" };
+    }
+    const soundsReady = command.sounds.map(prepareSound);
+    if (command.duration) {
+      return { error: "sound" };
+    }
+    const id = ++next;
+    const voice: PendingVoice = { paused: false };
+    pending.set(id, voice);
+    void Promise.all(soundsReady).then(() => {
+      if (!pending.delete(id)) {
+        return;
+      }
+      const ready = validate(request);
+      if ("op" in ready && ready.op === "play") {
+        ready.volume = voice.volume ?? ready.volume;
+        play(ready, id, voice.paused);
+      }
+    });
+    return { id };
+  }
+
   return {
     call(request: string): string | undefined {
       if (closed) {
         return undefined;
       }
-      const command = host.native("audio.webCommand")(request, lengths);
+      scanResources();
+      const command = validate(request);
       if (!("op" in command)) {
         return JSON.stringify(command);
       }
@@ -344,7 +425,17 @@ export async function prepare(host: Host, resources: Resource[]) {
         unload(command.id);
         return "{}";
       }
-      return JSON.stringify(command.op === "play" ? play(command) : control(command));
+      if (command.op === "prepare") {
+        return JSON.stringify(playWhenReady(request, command));
+      }
+      if (command.op === "play") {
+        return JSON.stringify(
+          next < Number.MAX_SAFE_INTEGER
+            ? play(command, ++next)
+            : { error: "unavailable" }
+        );
+      }
+      return JSON.stringify(control(command));
     },
     dispose() {
       closed = true;
@@ -352,7 +443,9 @@ export async function prepare(host: Host, resources: Resource[]) {
       for (const voice of voices.values()) {
         release(voice);
       }
-      sounds.length = 0;
+      sounds.clear();
+      preparing.clear();
+      pending.clear();
       loads.clear();
       downloaded.clear();
       if (context !== undefined) {

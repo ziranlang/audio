@@ -43,9 +43,12 @@ Android uses the same decoder and mixer with AAudio output. The browser decodes
 the imported resources with Web Audio before starting the runtime, and schedules
 the validated clip ranges through its Web Audio graph. The browser opens its
 audio context on a trusted pointer or keyboard event. A play request before
-that event returns 0. Duration queries work before activation.
-Downloaded sounds decode asynchronously in the browser and use the same
-activation and playback controls as imported resources.
+that event returns 0. Imported sound duration queries work before activation.
+Sounds opened by the assets service decode on first use. A playback request
+returns a voice that uses the usual controls while its clips decode. The first
+duration query starts decoding a newly opened sound, and returns 0 until its
+duration is known. Downloaded sounds decode asynchronously and use the same
+activation and playback controls.
 
 The previous Ziran package that lived in this repository (`.zi` Opus
 encoding/decoding, resampling and an `audio` command) remains in the history

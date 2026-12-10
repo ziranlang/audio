@@ -4,7 +4,12 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+
+/* Browser file resources can be appended after the service starts. Keep
+ * runtime audio uploads in their own positive integer range. */
+#define WEB_UPLOAD_FIRST UINT32_C(2147483648)
 
 static void dispose_uploads(void *data) {
   audio_upload_dispose(data);
@@ -40,12 +45,21 @@ static ZxValue error(ZxRuntime *runtime, const char *kind) {
   return zx_object(runtime, &key, &value, 1);
 }
 
-static size_t sound_frames(ZxValue lengths, double index) {
-  if (!(index >= 0 && index < lengths.heap->length && floor(index) == index)) {
+static int64_t sound_frames(ZxRuntime *runtime, ZxValue lengths, ZxValue uploads,
+                            double index) {
+  if (!(index >= 0 && index <= UINT32_MAX && floor(index) == index)) {
     return 0;
   }
-  double length = number(lengths.heap->items[(size_t)index], 0);
-  return length > 0 && length <= UINT32_MAX ? (size_t)length : 0;
+  ZxValue value = zx_void();
+  if (index >= WEB_UPLOAD_FIRST) {
+    char key[16];
+    snprintf(key, sizeof key, "%u", (unsigned)index);
+    value = field(runtime, uploads, key);
+  } else if (index < lengths.heap->length) {
+    value = lengths.heap->items[(size_t)index];
+  }
+  double length = number(value, 0);
+  return length >= -1 && length <= UINT32_MAX ? (int64_t)length : 0;
 }
 
 /* These are the browser sink's sample ranges, already checked in the same
@@ -57,17 +71,31 @@ static ZxValue clip(ZxRuntime *runtime, double sound, size_t first, size_t frame
   return zx_object(runtime, keys, values, 3);
 }
 
+static ZxValue prepare(ZxRuntime *runtime, ZxValue *sounds, size_t count,
+                       int duration) {
+  ZxValue keys[] = {zx_utf8(runtime, "op"), zx_utf8(runtime, "sounds"),
+                    zx_utf8(runtime, "duration")};
+  ZxValue values[] = {zx_utf8(runtime, "prepare"), zx_array(runtime, sounds, count),
+                      zx_boolean(duration)};
+  return zx_object(runtime, keys, values, 3);
+}
+
 static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
-                    int sequence) {
+                    ZxValue uploads, int sequence) {
   ZxValue clips[AUDIO_MAX_PARTS];
-  size_t used = 0;
+  ZxValue waiting[AUDIO_MAX_PARTS];
+  size_t used = 0, waiting_count = 0;
   if (!sequence) {
     double sound = number(field(runtime, request, "sound"), -1);
-    size_t frames = sound_frames(lengths, sound);
+    int64_t frames = sound_frames(runtime, lengths, uploads, sound);
     if (!frames) {
       return error(runtime, "sound");
     }
-    clips[used++] = clip(runtime, sound, 0, frames);
+    if (frames < 0) {
+      waiting[waiting_count++] = zx_number(sound);
+    } else {
+      clips[used++] = clip(runtime, sound, 0, (size_t)frames);
+    }
   } else {
     ZxValue parts = field(runtime, request, "parts");
     if (parts.type != ZX_ARRAY || !parts.heap->length ||
@@ -86,10 +114,15 @@ static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
         frames = audio_frames(silence, AUDIO_MAX_SILENCE * AUDIO_RATE);
       } else {
         sound = number(field(runtime, part, "sound"), -1);
-        frames = sound_frames(lengths, sound);
-        if (!frames) {
+        int64_t available = sound_frames(runtime, lengths, uploads, sound);
+        if (!available) {
           return error(runtime, "sound");
         }
+        if (available < 0) {
+          waiting[waiting_count++] = zx_number(sound);
+          continue;
+        }
+        frames = (size_t)available;
         first = audio_frames(number(field(runtime, part, "start"), 0), frames);
         frames -= first;
         double length = number(field(runtime, part, "duration"), -1);
@@ -101,6 +134,9 @@ static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
         clips[used++] = clip(runtime, sound, first, frames);
       }
     }
+  }
+  if (waiting_count) {
+    return prepare(runtime, waiting, waiting_count, 0);
   }
   if (!used) {
     return error(runtime, "request");
@@ -117,17 +153,14 @@ static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
 
 static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
                        size_t count) {
-  if (count != 2 || args[0].type != ZX_STRING || args[0].heap->length > 65536 ||
-      args[1].type != ZX_ARRAY) {
+  if (count != 3 || args[0].type != ZX_STRING || args[0].heap->length > 65536 ||
+      args[1].type != ZX_ARRAY || args[2].type != ZX_OBJECT) {
     return error(runtime, "request");
   }
   ZxValue request = field(runtime, zx_json_parse(runtime, args[0], 1), "value");
   ZxValue operation = field(runtime, request, "op");
   AudioUploads *uploads = zx_userdata_data(self.heap->items[0], &uploads_class);
   if (is(operation, "loadBegin")) {
-    if (!uploads->next) {
-      uploads->next = (uint32_t)args[1].heap->length;
-    }
     AudioUpload *upload =
         audio_upload_begin(uploads, number(field(runtime, request, "size"), 0));
     if (!upload) {
@@ -170,7 +203,7 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
   }
   if (is(operation, "loadPoll") || is(operation, "unload")) {
     double id = number(field(runtime, request, "id"), 0);
-    if (!(id > 0 && id <= uploads->next && floor(id) == id)) {
+    if (!(id >= WEB_UPLOAD_FIRST && id <= uploads->next && floor(id) == id)) {
       return error(runtime, "load");
     }
     if (is(operation, "unload")) {
@@ -181,10 +214,14 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
     return zx_object(runtime, keys, values, 2);
   }
   if (is(operation, "play") || is(operation, "sequence")) {
-    return play(runtime, request, args[1], is(operation, "sequence"));
+    return play(runtime, request, args[1], args[2], is(operation, "sequence"));
   }
   if (is(operation, "duration")) {
-    size_t frames = sound_frames(args[1], number(field(runtime, request, "sound"), -1));
+    ZxValue sound = field(runtime, request, "sound");
+    int64_t frames = sound_frames(runtime, args[1], args[2], number(sound, -1));
+    if (frames < 0) {
+      return prepare(runtime, &sound, 1, 1);
+    }
     if (!frames) {
       return error(runtime, "sound");
     }
@@ -209,6 +246,7 @@ void zx_audio_web_register(ZxRuntime *runtime) {
   if (!uploads) {
     zx_error("cannot allocate audio uploads");
   }
+  uploads->next = WEB_UPLOAD_FIRST - 1;
   ZxValue state = zx_userdata(runtime, &uploads_class, uploads, zx_void());
   zx_register_native_with_captures(runtime, "audio.webCommand", command, &state, 1);
 }
