@@ -58,3 +58,8 @@ All other manifest fields and reviewed source fingerprints matched.
 The native Vorbis follow-up at `27a4f57c6682` records bounded adapter review,
 Linux sanitizer runs with original music, and decoder linking for three Android
 ABIs. The original source fingerprints still describe the earlier broader review.
+
+The bounded download follow-up at `752908620508` checked the input
+snapshot, per-poll transfer limits and upload cleanup on Linux. Chromium
+decoded and played all three verified original Practice tracks, including
+pause, resume, replacement and playback after reload.

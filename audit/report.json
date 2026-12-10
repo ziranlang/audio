@@ -125,6 +125,17 @@
           "accessed_at": "2026-12-10"
         }
       ]
+    },
+    {
+      "reviewed_at": "2026-12-10",
+      "reviewer": "Codex-assisted internal review",
+      "source_commit": "752908620508fe76c0553b3de31c74ff292f7bb9",
+      "files": [
+        "client.c",
+        "web.c",
+        "web.ts"
+      ],
+      "scope": "Reviewed the owned encoded input, bounded per-poll upload, C to Web Audio byte handoff and cleanup on failure or cancellation. Local Linux checks covered multi-poll WAV decoding, input mutation after load, invalid bytes, repeated cancellation and release. Chromium loaded and played all three verified original Practice tracks, including pause, resume, replacement and playback after reload. Earlier review fingerprints and open findings describe their original scope."
     }
   ]
 }
