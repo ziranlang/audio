@@ -51,3 +51,6 @@ adapters. The audio decoding libraries, browser media implementation, output
 services, and physical speakers are outside this review.
 
 [Reviewed native playback](https://git.waozi.xyz/ziran/audio/src/commit/262215687f8cda1297f185f34bac2cc7159974a8/native.c) · [Reviewed browser adapter](https://git.waozi.xyz/ziran/audio/src/commit/262215687f8cda1297f185f34bac2cc7159974a8/web.ts) · [W3C Web Audio API](https://www.w3.org/TR/webaudio/)
+
+The manifest follow-up at `99a5c711cdb3` verified the description edit.
+All other manifest fields and reviewed source fingerprints matched.

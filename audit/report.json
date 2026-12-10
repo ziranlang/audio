@@ -19,7 +19,7 @@
     "service.json": "3f8ecdb780b885e33ccddb4d9f24a06c3808445e6d29e310761a815f5eaf2980",
     "web.c": "3ff87725bfd950895e51e918ac980e0fd5021f630525f83f3631cbf1c6815a80",
     "web.ts": "0cfefc20c85abf1c831844322c7c4787bcf9edc9b51610480fc822bbb0a6dd44",
-    "zx-package.json": "f377429dcb417b39ad643a3ce9ab934071e27ff21cd3761d6a2abd0d4dc47f31"
+    "zx-package.json": "da91e38ba75c07e123b77d34fa509d595dc725a7358ead6b51aa119b4f4b9083"
   },
   "status": "reviewed-with-findings",
   "findings": [
@@ -28,7 +28,11 @@
       "severity": "medium",
       "status": "fixed",
       "title": "Sequence frame conversion now clamps before casting",
-      "files": ["native.c", "protocol.h", "web.c"],
+      "files": [
+        "native.c",
+        "protocol.h",
+        "web.c"
+      ],
       "evidence": "Both providers call the same frame helper. It clamps a computed floating-point frame count to the available decoded range before casting. A UBSan and float-cast sanitizer check exercised finite 1e100 inputs.",
       "recommendation": "Keep both providers on the shared bounded conversion."
     },
@@ -37,7 +41,10 @@
       "severity": "low",
       "status": "open",
       "title": "Simultaneous voices retain playback resources",
-      "files": ["native.c", "web.ts"],
+      "files": [
+        "native.c",
+        "web.ts"
+      ],
       "evidence": "Individual requests and sequences are bounded. Active voices retain decoded resources and browser audio nodes, and the service has no total active voice limit.",
       "recommendation": "Measure and enforce a provider-wide resource budget."
     },
@@ -46,7 +53,9 @@
       "severity": "low",
       "status": "open",
       "title": "Browser retains predecoded imported resources",
-      "files": ["web.ts"],
+      "files": [
+        "web.ts"
+      ],
       "evidence": "The browser prepares audio before startup to preserve the synchronous duration API. Its decoded buffers remain live until disposal, and can require substantially more memory than encoded resources.",
       "recommendation": "Measure decoded storage and design a bounded cache that preserves the duration API."
     }
@@ -77,5 +86,16 @@
     }
   ],
   "scope": "Audio client request defaults, C frame-range validation, installed native and browser adapters, browser activation and playback node lifecycle.",
-  "verification": "Local Linux WAV and Opus duration and unavailable sink handling, UBSan and float-cast range checks, Chromium PCM RMS from the actual service including volume and lifecycle controls, and both ARM C audio provider ABIs in an unsigned Android APK."
+  "verification": "Local Linux WAV and Opus duration and unavailable sink handling, UBSan and float-cast range checks, Chromium PCM RMS from the actual service including volume and lifecycle controls, and both ARM C audio provider ABIs in an unsigned Android APK.",
+  "follow_up_reviews": [
+    {
+      "reviewed_at": "2026-12-10",
+      "reviewer": "Codex-assisted internal review",
+      "source_commit": "99a5c711cdb3932b73e58406923cbb8140215d2a",
+      "files": [
+        "zx-package.json"
+      ],
+      "scope": "Compared the manifest with the preceding review. The description is the only changed field. All other reviewed source fingerprints matched."
+    }
+  ]
 }
