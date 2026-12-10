@@ -186,7 +186,7 @@ static int start(Audio *audio) {
                            .fragsize = (uint32_t)-1};
   int error = 0;
   audio->started = 1;
-  audio->stream = pa_simple_new(NULL, "Tao", PA_STREAM_PLAYBACK, NULL, "sound", &format,
+  audio->stream = pa_simple_new(NULL, NULL, PA_STREAM_PLAYBACK, NULL, "sound", &format,
                                 NULL, &buffer, &error);
   if (!audio->stream) {
     fprintf(stderr, "audio: cannot open sound output: %s\n", pa_strerror(error));
