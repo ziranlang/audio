@@ -1,41 +1,53 @@
 # Audio source review
 
-Internal source review dated 2026-12-10 at `560eb3b`.
+Internal source review dated 2026-12-10 at `2622156`.
 
-The C client applies the established defaults and constructs voice and sequence
-requests using runtime resource indices. The native service validates the sequence
-length, uses a mutex for the voice and decoded-sample lists, and chooses the
-platform audio sink.
+The C client builds requests with ZX resource indices. Both native playback and
+the browser C provider check clip ranges in 48 kHz frames, clamp volume and
+bound the number of parts per sequence. Linux and Android mix voices in a
+separate thread. The browser decodes imported resource bytes with Web Audio
+and schedules the C-validated ranges in its audio graph. Playback requires a
+trusted interaction to open the browser output.
 
-Local checks covered Linux WAV duration and unavailable sink behavior, Lua, eleven
-Chromium request and reply cases, and Android provider linkage for both ARM ABIs.
+Local verification exercised Linux WAV and Opus decoding, unavailable sink
+handling, the shared frame conversion with undefined-behavior and cast
+sanitizers, and live Chromium output measured through an analyser connected to
+the application's audio graph. The Chromium test covered both formats, volume,
+pause/resume, looping, silence, stopping, and natural completion. The unsigned
+Android APK linked the C audio provider for both ARM ABIs.
 
-## Open findings
+## Findings
 
-### AUDIO-1 Sequence time conversion can exceed the frame index range
+### AUDIO-1 Sequence frame conversion now clamps before casting
 
-Medium severity. `client.c`, `native.c`.
+Fixed. `native.c`, `protocol.h`, `web.c`.
 
-The client forwards sequence times as numbers. The provider converts start and
-duration to size_t frame counts before checking them against the decoded audio
-range.
+The shared helper bounds the floating-point frame count against the decoded
+range before converting it to a frame index. A finite input such as `1e100`
+therefore stays within the selected sound on both providers.
 
-Bound finite time values against the available frame count before converting them to
-an integer.
+### AUDIO-2 Simultaneous voices retain playback resources
 
-### AUDIO-2 Active voices have a shared runtime cost
+Low severity. `native.c`, `web.ts`.
 
-Low severity. `native.c`.
+The C request and sequence bounds apply to each voice. Applications can still
+start an unbounded number of concurrent voices, each retaining clips and, in
+the browser, scheduled audio nodes. A provider-wide voice budget remains open.
 
-Each request has an input and sequence bound. The voice list can grow across
-accepted calls, and active voices retain decoded audio while they are in use.
+### AUDIO-3 Web playback retains predecoded imported resources
 
-Budget simultaneous play requests from the application.
+Low severity. `web.ts`.
+
+Before startup, the browser prepares all embedded audio so the existing
+synchronous duration API can return an exact value. Large audio libraries can
+increase startup time and retain substantially more memory than their encoded
+ZX bytes until the page closes. Measure and budget decoded storage for audio
+heavy apps. A shared bounded cache that preserves the duration API remains open.
 
 ## Scope limits
 
-Source inspection covers the typed client and local provider glue. Opusfile,
-libsamplerate, PulseAudio, AAudio and hardware playback are separate scopes.
+Inspection covers the typed client, C request validation, and local platform
+adapters. The audio decoding libraries, browser media implementation, output
+services, and physical speakers are outside this review.
 
-[Native service source](https://git.waozi.xyz/ziran/audio/src/commit/560eb3b2fe0e705c2a406e81c665822a8725f330/native.c)
-[Typed client source](https://git.waozi.xyz/ziran/audio/src/commit/560eb3b2fe0e705c2a406e81c665822a8725f330/client.c)
+[Reviewed native playback](https://git.waozi.xyz/ziran/audio/src/commit/262215687f8cda1297f185f34bac2cc7159974a8/native.c) · [Reviewed browser adapter](https://git.waozi.xyz/ziran/audio/src/commit/262215687f8cda1297f185f34bac2cc7159974a8/web.ts) · [W3C Web Audio API](https://www.w3.org/TR/webaudio/)

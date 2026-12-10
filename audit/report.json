@@ -4,48 +4,55 @@
   "audit_kind": "source-review",
   "reviewer": "Codex-assisted internal review",
   "reviewed_at": "2026-12-10",
-  "source_commit": "560eb3b2fe0e705c2a406e81c665822a8725f330",
+  "source_commit": "262215687f8cda1297f185f34bac2cc7159974a8",
   "source_files": {
     "android_sink.c": "94b115791a3745f4202bba6c39b8384fc55f60746ab2560c3254e2bfc465cbcb",
     "android_sink.h": "0dcd2cef4013a5d81b747a10f402c66caf0dde052b60979644e9b1e44b345eab",
     "audio.ts": "82668544d301c0934d21a7b97579fb2261678be5d36f14ea905e5abee65f4ef0",
-    "client.c": "99c03f487c853209d541a05ef6d5bb1f48699e16fb2c02a2661b1751d7e159f0",
+    "client.c": "ca29ceddf4be3d64b50668235a4332dd6d87c26c3441ea3c92a36b574099244f",
     "decode.c": "b7509140a9d85f3021a0fd87eea751c9499ac0c1ed9fc30239b038ced21d7856",
     "decode.h": "6dfa87e836e29464bb4f469488b28777c6ff90fabfec1b922b812f1c510a7c93",
-    "native.c": "987bfcaa0df4f442b69b12c5c4097a03f2d183f611d460e99620981859486da7",
-    "native.json": "94acd7152e3695e46a7b200be67a9124ba6ad8a62e3b7ed14ceb24364663603c",
+    "native.c": "bfd7d2d8b6c885f55c5c19e2d1d23008a7a55ec40605494d8e6f84f0b394ed5e",
+    "native.json": "138682afd2a05e65b9d1662d8c180c8bb6d36258c5d57f556018e2a9148ded85",
     "prepare-android.sh": "c7f7e7ee11168d8882314d0b25ad8b5a37e8ac257833a291446d13bd41fea582",
-    "service.json": "829ce8de7956271d54d4ba33537bd7131cc047cd156ba6b8ffa90932fa57ad2f",
-    "zx-package.json": "c471977cc0fe287e8875f628d78eb931d6f9ac56aac875b7d994bf3cb5febfc6"
+    "protocol.h": "e8744ae87f61a8222ba76e16680e17005b67b8c22c786c3309cea201d686d600",
+    "service.json": "3f8ecdb780b885e33ccddb4d9f24a06c3808445e6d29e310761a815f5eaf2980",
+    "web.c": "3ff87725bfd950895e51e918ac980e0fd5021f630525f83f3631cbf1c6815a80",
+    "web.ts": "0cfefc20c85abf1c831844322c7c4787bcf9edc9b51610480fc822bbb0a6dd44",
+    "zx-package.json": "f377429dcb417b39ad643a3ce9ab934071e27ff21cd3761d6a2abd0d4dc47f31"
   },
   "status": "reviewed-with-findings",
   "findings": [
     {
       "id": "AUDIO-1",
       "severity": "medium",
-      "status": "open",
-      "title": "Sequence time conversion can exceed the frame index range",
-      "files": [
-        "client.c",
-        "native.c"
-      ],
-      "evidence": "The client forwards sequence times as numbers. The provider converts start and duration to size_t frame counts before checking them against the decoded audio range.",
-      "recommendation": "Bound finite time values against the available frame count before converting them to an integer."
+      "status": "fixed",
+      "title": "Sequence frame conversion now clamps before casting",
+      "files": ["native.c", "protocol.h", "web.c"],
+      "evidence": "Both providers call the same frame helper. It clamps a computed floating-point frame count to the available decoded range before casting. A UBSan and float-cast sanitizer check exercised finite 1e100 inputs.",
+      "recommendation": "Keep both providers on the shared bounded conversion."
     },
     {
       "id": "AUDIO-2",
       "severity": "low",
       "status": "open",
-      "title": "Active voices have a shared runtime cost",
-      "files": [
-        "native.c"
-      ],
-      "evidence": "Each request has an input and sequence bound. The voice list can grow across accepted calls, and active voices retain decoded audio while they are in use.",
-      "recommendation": "Budget simultaneous play requests from the application."
+      "title": "Simultaneous voices retain playback resources",
+      "files": ["native.c", "web.ts"],
+      "evidence": "Individual requests and sequences are bounded. Active voices retain decoded resources and browser audio nodes, and the service has no total active voice limit.",
+      "recommendation": "Measure and enforce a provider-wide resource budget."
+    },
+    {
+      "id": "AUDIO-3",
+      "severity": "low",
+      "status": "open",
+      "title": "Browser retains predecoded imported resources",
+      "files": ["web.ts"],
+      "evidence": "The browser prepares audio before startup to preserve the synchronous duration API. Its decoded buffers remain live until disposal, and can require substantially more memory than encoded resources.",
+      "recommendation": "Measure decoded storage and design a bounded cache that preserves the duration API."
     }
   ],
   "limitations": [
-    "Source inspection covers the typed client and local provider glue. Opusfile, libsamplerate, PulseAudio, AAudio and hardware playback are separate scopes."
+    "The source review covers the client and providers. Codec implementations, browser media internals, output services and physical speakers are separate scopes."
   ],
   "quantum": {
     "classification": "not-applicable",
@@ -54,16 +61,21 @@
   },
   "references": [
     {
-      "title": "Reviewed native service",
-      "url": "https://git.waozi.xyz/ziran/audio/src/commit/560eb3b2fe0e705c2a406e81c665822a8725f330/native.c",
+      "title": "Reviewed native playback",
+      "url": "https://git.waozi.xyz/ziran/audio/src/commit/262215687f8cda1297f185f34bac2cc7159974a8/native.c",
       "accessed_at": "2026-12-10"
     },
     {
-      "title": "Reviewed typed client",
-      "url": "https://git.waozi.xyz/ziran/audio/src/commit/560eb3b2fe0e705c2a406e81c665822a8725f330/client.c",
+      "title": "Reviewed browser adapter",
+      "url": "https://git.waozi.xyz/ziran/audio/src/commit/262215687f8cda1297f185f34bac2cc7159974a8/web.ts",
+      "accessed_at": "2026-12-10"
+    },
+    {
+      "title": "W3C Web Audio API",
+      "url": "https://www.w3.org/TR/webaudio/",
       "accessed_at": "2026-12-10"
     }
   ],
-  "scope": "The C client applies the established defaults and constructs voice and sequence requests using runtime resource indices. The native service validates the sequence length, uses a mutex for the voice and decoded-sample lists, and chooses the platform audio sink.",
-  "verification": "Local checks covered Linux WAV duration and unavailable sink behavior, Lua, eleven Chromium request and reply cases, and Android provider linkage for both ARM ABIs."
+  "scope": "Audio client request defaults, C frame-range validation, installed native and browser adapters, browser activation and playback node lifecycle.",
+  "verification": "Local Linux WAV and Opus duration and unavailable sink handling, UBSan and float-cast range checks, Chromium PCM RMS from the actual service including volume and lifecycle controls, and both ARM C audio provider ABIs in an unsigned Android APK."
 }
