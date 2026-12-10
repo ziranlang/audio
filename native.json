@@ -1,0 +1,4 @@
+{
+  "register": "zx_audio_register",
+  "sources": ["client.c"]
+}

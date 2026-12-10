@@ -6,7 +6,8 @@
   "dependencies": {},
   "hosts": {
     "service": "service.json",
+    "native": "native.json",
     "link_service": true,
-    "include": ["native.c", "decode.c", "decode.h"]
+    "include": ["native.c", "decode.c", "decode.h", "android_sink.c", "android_sink.h"]
   }
 }
