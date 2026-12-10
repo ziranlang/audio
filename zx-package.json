@@ -1,7 +1,7 @@
 {
   "format": 1,
   "name": "ziran/audio",
-  "description": "Sound playback for Tao applications: Opus and WAV, mixed voices.",
+  "description": "Play Opus and WAV sounds, with several voices mixed together.",
   "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
   "dependencies": {},
   "hosts": {

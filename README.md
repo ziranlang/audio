@@ -1,6 +1,6 @@
 # Audio
 
-Sound playback for Tao applications. Import an Opus (`.opus`) or WAV (`.wav`)
+Sound playback for Ziran applications. Import an Opus (`.opus`) or WAV (`.wav`)
 file and play it:
 
 ```ts
