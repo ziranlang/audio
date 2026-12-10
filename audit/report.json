@@ -105,6 +105,26 @@
         "native.c"
       ],
       "scope": "native.c now passes no client name to pa_simple_new, so PulseAudio names the playback client after the running program's binary instead of the fixed string \"Tao\". No other code, stream format, buffering or error handling changed. All other reviewed source fingerprints matched."
+    },
+    {
+      "reviewed_at": "2026-12-10",
+      "reviewer": "Codex-assisted internal review",
+      "source_commit": "27a4f57c66827b3f13577ba38c4fa3d3c58c5856",
+      "files": [
+        "decode.c",
+        "decode.h",
+        "prepare-android.sh",
+        "service.json",
+        "zx-package.json"
+      ],
+      "scope": "Reviewed the new native Vorbis adapter, bounded in-memory reads and seeks, frame and channel validation, output length and allocation checks, and exact Android dependency configuration. Linux local sanitizer runs decoded three original music tracks and a mono fixture, exercised a malformed header and a small frame budget, and checked Opus and WAV. Android ARM64, ARM32 and x86-64 builds linked the full decoder with the pinned codec. Library internals, device playback and other provider changes require separate evidence.",
+      "references": [
+        {
+          "title": "Xiph.Org libvorbis 1.3.7 release and checksum",
+          "url": "https://lists.xiph.org/pipermail/vorbis/2020-July/027820.html",
+          "accessed_at": "2026-12-10"
+        }
+      ]
     }
   ]
 }

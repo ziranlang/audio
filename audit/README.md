@@ -54,3 +54,7 @@ services, and physical speakers are outside this review.
 
 The manifest follow-up at `99a5c711cdb3` verified the description edit.
 All other manifest fields and reviewed source fingerprints matched.
+
+The native Vorbis follow-up at `27a4f57c6682` records bounded adapter review,
+Linux sanitizer runs with original music, and decoder linking for three Android
+ABIs. The original source fingerprints still describe the earlier broader review.
