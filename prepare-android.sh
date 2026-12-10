@@ -2,8 +2,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
-# Builds the pinned Opus stack (libogg 1.3.5, Opus 1.5.2, opusfile 0.12) and
-# libsamplerate 0.2.2 as static libraries for the Android ABIs into the
+# Builds the pinned Ogg, Opus, Vorbis and libsamplerate static libraries
+# for the Android ABIs into the
 # Android dependency root, whose pkg-config metadata android/packages.sh
 # resolves for links. The versions match the workstation packages the native
 # audio service links, so decoding behaves the same on both platforms.
@@ -50,6 +50,9 @@ fetch libogg-1.3.5.tar.xz \
 fetch opusfile-0.12.tar.gz \
     https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz \
     118d8601c12dd6a44f52423e68ca9083cc9f2bfe72da7a8c1acb22a80ae3550b
+fetch libvorbis-1.3.7.tar.xz \
+    https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz \
+    b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b
 fetch libsamplerate-0.2.2.tar.xz \
     https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2.tar.xz \
     3258da280511d24b49d6b08615bbe824d0cacc9842b0e4caf11c52cf2b043893
@@ -58,6 +61,7 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     case "$abi" in
         armeabi-v7a) host=arm-linux-androideabi; cc=armv7a-linux-androideabi21-clang ;;
         arm64-v8a) host=aarch64-linux-android; cc=aarch64-linux-android21-clang ;;
+        x86_64) host=x86_64-linux-android; cc=x86_64-linux-android21-clang ;;
         *) echo "unsupported Android ABI: $abi" >&2; exit 1 ;;
     esac
     prefix=$deps/$abi
@@ -74,11 +78,16 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
         tree=$cache/$abi/$1
         shift
         unpack "$archive" "$source"
-        if [ ! -f "$tree/config.status" ]; then
+        configuration=$(printf '%s\n' "$source" "$prefix" "$CC" "$@")
+        if [ ! -f "$tree/config.status" ] || [ ! -f "$tree/.ziran-configure" ] ||
+            [ "$(cat "$tree/.ziran-configure")" != "$configuration" ]; then
+            rm -rf -- "$tree"
             mkdir -p "$tree"
-            cd "$tree" && "$source/configure" --host=$host \
+            cd "$tree"
+            "$source/configure" --host="$host" \
                 --prefix="$prefix" --enable-static --disable-shared \
                 --with-pic --quiet "$@"
+            printf '%s\n' "$configuration" > .ziran-configure
         fi
         make -C "$tree" -j2
         make -C "$tree" install
@@ -89,6 +98,7 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     build opus-1.5.2.tar.gz --disable-doc --disable-extra-programs
     build opusfile-0.12.tar.gz --disable-doc --disable-examples \
         --disable-http
+    build libvorbis-1.3.7.tar.xz
     build libsamplerate-0.2.2.tar.xz --disable-fftw
     unset CC AR RANLIB
     unset PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_PATH

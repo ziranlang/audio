@@ -13,8 +13,8 @@ typedef struct {
 } AudioPcm;
 
 /*
- * Decodes Ogg Opus or RIFF WAV (8/16/24/32-bit PCM or 32-bit float, mono or
- * stereo, any rate) by content. Returns 0 for unsupported or invalid data.
+ * Decodes Ogg Opus, Ogg Vorbis or RIFF WAV (8/16/24/32-bit PCM or 32-bit
+ * float) by content. Returns 0 for unsupported or invalid data.
  */
 int audio_decode(const unsigned char *bytes, size_t length, AudioPcm *out);
 

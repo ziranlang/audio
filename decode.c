@@ -1,11 +1,15 @@
 #include "decode.h"
 
-#include <opusfile.h>
+#include <limits.h>
 #include <math.h>
+#include <opusfile.h>
 #include <samplerate.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define OV_EXCLUDE_STATIC_CALLBACKS
+#include <vorbis/vorbisfile.h>
 
 #define MAX_FRAMES (AUDIO_RATE * 60 * 30)
 
@@ -69,6 +73,166 @@ static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out,
   out->samples = samples;
   out->frames = frames;
   return 1;
+}
+
+typedef struct {
+  const unsigned char *bytes;
+  size_t length;
+  size_t offset;
+} VorbisInput;
+
+static size_t vorbis_read(void *data, size_t size, size_t count, void *context) {
+  VorbisInput *input = context;
+  if (!size) {
+    return 0;
+  }
+  size_t available = (input->length - input->offset) / size;
+  if (count > available) {
+    count = available;
+  }
+  memcpy(data, input->bytes + input->offset, count * size);
+  input->offset += count * size;
+  return count;
+}
+
+static int vorbis_seek(void *context, ogg_int64_t offset, int whence) {
+  VorbisInput *input = context;
+  ogg_int64_t base;
+  switch (whence) {
+  case SEEK_SET:
+    base = 0;
+    break;
+  case SEEK_CUR:
+    base = (ogg_int64_t)input->offset;
+    break;
+  case SEEK_END:
+    base = (ogg_int64_t)input->length;
+    break;
+  default:
+    return -1;
+  }
+  if (offset < -base || offset > (ogg_int64_t)input->length - base) {
+    return -1;
+  }
+  input->offset = (size_t)(base + offset);
+  return 0;
+}
+
+static long vorbis_tell(void *context) {
+  VorbisInput *input = context;
+  return (long)input->offset;
+}
+
+static long vorbis_rate(OggVorbis_File *file) {
+  const vorbis_info *first = ov_info(file, 0);
+  if (!first || first->rate < 1000 || first->rate > 384000) {
+    return 0;
+  }
+  long rate = first->rate;
+  long streams = ov_streams(file);
+  for (int link = 0; link < streams; link++) {
+    const vorbis_info *info = ov_info(file, link);
+    if (!info || info->rate != rate || (info->channels != 1 && info->channels != 2)) {
+      return 0;
+    }
+  }
+  return rate;
+}
+
+static size_t vorbis_pcm(OggVorbis_File *file, long rate, ogg_int64_t total,
+                         float *samples, size_t capacity) {
+  double ratio = (double)AUDIO_RATE / rate;
+  SRC_STATE *resampler = NULL;
+  if (rate != AUDIO_RATE) {
+    resampler = src_new(SRC_SINC_BEST_QUALITY, AUDIO_CHANNELS, NULL);
+    if (!resampler) {
+      return 0;
+    }
+  }
+  float packet[4096 * AUDIO_CHANNELS];
+  ogg_int64_t read_frames = 0;
+  size_t written = 0;
+  long count;
+  int link;
+  float **channels;
+  while ((count = ov_read_float(file, &channels, 4096, &link)) > 0) {
+    if (count > total - read_frames) {
+      break;
+    }
+    int right = ov_info(file, link)->channels - 1;
+    float *interleaved = resampler ? packet : samples + written * AUDIO_CHANNELS;
+    for (long i = 0; i < count; i++) {
+      float left_value = channels[0][i], right_value = channels[right][i];
+      if (!isfinite(left_value) || !isfinite(right_value)) {
+        src_delete(resampler);
+        return 0;
+      }
+      interleaved[i * AUDIO_CHANNELS] = left_value;
+      interleaved[i * AUDIO_CHANNELS + 1] = right_value;
+    }
+    read_frames += count;
+    if (resampler) {
+      SRC_DATA conversion = {.data_in = packet,
+                             .data_out = samples + written * AUDIO_CHANNELS,
+                             .input_frames = count,
+                             .output_frames = (long)(capacity - written),
+                             .src_ratio = ratio,
+                             .end_of_input = read_frames == total};
+      if (src_process(resampler, &conversion) ||
+          conversion.input_frames_used != count) {
+        src_delete(resampler);
+        return 0;
+      }
+      written += (size_t)conversion.output_frames_gen;
+    } else {
+      written += (size_t)count;
+    }
+  }
+  src_delete(resampler);
+  return count == 0 && read_frames == total ? written : 0;
+}
+
+static int decode_vorbis(const unsigned char *bytes, size_t length, AudioPcm *out,
+                         size_t max_frames) {
+  if (length > LONG_MAX) {
+    return 0;
+  }
+  VorbisInput input = {bytes, length, 0};
+  ov_callbacks callbacks = {vorbis_read, vorbis_seek, NULL, vorbis_tell};
+  OggVorbis_File file;
+  if (ov_open_callbacks(&input, &file, NULL, 0, callbacks)) {
+    return 0;
+  }
+  long rate = vorbis_rate(&file);
+  ogg_int64_t total = ov_pcm_total(&file, -1);
+  double target = rate > 0 ? ceil((double)total * AUDIO_RATE / rate) : 0;
+  float *samples = NULL;
+  size_t frames = 0;
+  if (target > 0 && target <= (double)max_frames) {
+    size_t capacity = (size_t)target;
+    samples = malloc(capacity * AUDIO_CHANNELS * sizeof *samples);
+    if (samples) {
+      frames = vorbis_pcm(&file, rate, total, samples, capacity);
+    }
+  }
+  ov_clear(&file);
+  if (!frames) {
+    free(samples);
+    return 0;
+  }
+  *out = (AudioPcm){samples, frames};
+  return 1;
+}
+
+static int ogg_vorbis(const unsigned char *bytes, size_t length) {
+  static const char identification[] = "\001vorbis";
+  if (length < 27 || !bytes[26]) {
+    return 0;
+  }
+  size_t packet = 27 + bytes[26];
+  size_t signature = sizeof identification - 1;
+  return packet + signature <= length && bytes[27] >= signature &&
+         !memcmp(bytes + packet, identification, signature);
 }
 
 static uint32_t little32(const unsigned char *p) {
@@ -206,7 +370,8 @@ int audio_decode_limited(const unsigned char *bytes, size_t length, AudioPcm *ou
     max_frames = MAX_FRAMES;
   }
   if (length >= 4 && !memcmp(bytes, "OggS", 4)) {
-    return decode_opus(bytes, length, out, max_frames);
+    return ogg_vorbis(bytes, length) ? decode_vorbis(bytes, length, out, max_frames)
+                                     : decode_opus(bytes, length, out, max_frames);
   }
   return decode_wav(bytes, length, out, max_frames);
 }

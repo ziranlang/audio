@@ -2,11 +2,11 @@
   "prepare": "zx_audio_prepare",
   "native": {
     "sources": ["native.c", "decode.c"],
-    "packages": ["opusfile", "samplerate", "libpulse-simple"]
+    "packages": ["opusfile", "vorbisfile", "samplerate", "libpulse-simple"]
   },
   "android": {
     "sources": ["native.c", "decode.c", "android_sink.c"],
-    "packages": ["opusfile", "samplerate"]
+    "packages": ["opusfile", "vorbisfile", "samplerate"]
   },
   "web": "web.ts"
 }

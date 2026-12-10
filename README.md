@@ -1,6 +1,6 @@
 # Audio
 
-Sound playback. Import an Opus (`.opus`) or WAV (`.wav`)
+Sound playback. Import an Opus (`.opus`), Ogg Vorbis (`.ogg`), or WAV (`.wav`)
 file and play it:
 
 ```ts
@@ -18,7 +18,7 @@ of sounds (`{ sound, start, duration }` in seconds) and pauses
 control them, `loop: true` repeats a sound until stopped, and `duration`
 returns a sound's length in seconds.
 
-Downloaded Opus and WAV bytes use `load(bytes)`. Its `poll()` returns
+Downloaded Opus, Vorbis and WAV bytes use `load(bytes)`. Its `poll()` returns
 `{ state: "pending" }`, `{ state: "ready", sound }` or `{ state: "failed" }`.
 The ready sound works with `play`, `playSequence` and `duration`. Call
 `release(sound)` when finished; this also stops voices using that sound.
@@ -29,15 +29,16 @@ limit. Invalid input, decoding failure or exhausted capacity returns `failed`.
 
 The Ziran compiler stores imported sounds as `audio/ogg` or `audio/wav`
 resources. On Linux the `audio` service decodes each sound once (Ogg Opus with
-opusfile; 8/16/24/32-bit PCM or float WAV at any rate, converted to 48 kHz with
-libsamplerate's best sinc converter), keeps up to 256 MiB of decoded sound,
+opusfile; mono and stereo Ogg Vorbis with libvorbisfile; 8/16/24/32-bit PCM or
+float WAV). Vorbis streams in one file must share a sample rate. The decoder
+converts to 48 kHz with libsamplerate's best sinc converter, keeps up to 256 MiB of decoded sound,
 mixes all voices in its own thread and writes 48 kHz stereo to PulseAudio
 (PipeWire's PulseAudio server works). The output opens on the first sound, so
 silent programs never connect to the sound server. When the program ends, its
 sounds stop.
 
-Build requirements on Linux: `libopusfile-dev`, `libsamplerate0-dev` and
-`libpulse-dev` (Debian).
+Build requirements on Linux: `libopusfile-dev`, `libvorbis-dev`,
+`libsamplerate0-dev` and `libpulse-dev` (Debian).
 
 Android uses the same decoder and mixer with AAudio output. The browser decodes
 the imported resources with Web Audio before starting the runtime, and schedules
