@@ -12,7 +12,7 @@
     "client.c": "ca29ceddf4be3d64b50668235a4332dd6d87c26c3441ea3c92a36b574099244f",
     "decode.c": "b7509140a9d85f3021a0fd87eea751c9499ac0c1ed9fc30239b038ced21d7856",
     "decode.h": "6dfa87e836e29464bb4f469488b28777c6ff90fabfec1b922b812f1c510a7c93",
-    "native.c": "bfd7d2d8b6c885f55c5c19e2d1d23008a7a55ec40605494d8e6f84f0b394ed5e",
+    "native.c": "fea3bcf15f148fbeed42630092d5fefe6ac1884d6f00dd177f9fae964ec291d2",
     "native.json": "138682afd2a05e65b9d1662d8c180c8bb6d36258c5d57f556018e2a9148ded85",
     "prepare-android.sh": "c7f7e7ee11168d8882314d0b25ad8b5a37e8ac257833a291446d13bd41fea582",
     "protocol.h": "e8744ae87f61a8222ba76e16680e17005b67b8c22c786c3309cea201d686d600",
@@ -96,6 +96,15 @@
         "zx-package.json"
       ],
       "scope": "Compared the manifest with the preceding review. The description is the only changed field. All other reviewed source fingerprints matched."
+    },
+    {
+      "reviewed_at": "2026-12-10",
+      "reviewer": "Claude-assisted internal review",
+      "source_commit": "3568d5521c07f6121d0975c7763ec97502205da9",
+      "files": [
+        "native.c"
+      ],
+      "scope": "native.c now passes no client name to pa_simple_new, so PulseAudio names the playback client after the running program's binary instead of the fixed string \"Tao\". No other code, stream format, buffering or error handling changed. All other reviewed source fingerprints matched."
     }
   ]
 }
