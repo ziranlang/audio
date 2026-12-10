@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "module": "audio",
+  "audit_kind": "source-review",
+  "reviewer": "Codex-assisted internal review",
+  "reviewed_at": "2026-12-10",
+  "source_commit": "560eb3b2fe0e705c2a406e81c665822a8725f330",
+  "source_files": {
+    "android_sink.c": "94b115791a3745f4202bba6c39b8384fc55f60746ab2560c3254e2bfc465cbcb",
+    "android_sink.h": "0dcd2cef4013a5d81b747a10f402c66caf0dde052b60979644e9b1e44b345eab",
+    "audio.ts": "82668544d301c0934d21a7b97579fb2261678be5d36f14ea905e5abee65f4ef0",
+    "client.c": "99c03f487c853209d541a05ef6d5bb1f48699e16fb2c02a2661b1751d7e159f0",
+    "decode.c": "b7509140a9d85f3021a0fd87eea751c9499ac0c1ed9fc30239b038ced21d7856",
+    "decode.h": "6dfa87e836e29464bb4f469488b28777c6ff90fabfec1b922b812f1c510a7c93",
+    "native.c": "987bfcaa0df4f442b69b12c5c4097a03f2d183f611d460e99620981859486da7",
+    "native.json": "94acd7152e3695e46a7b200be67a9124ba6ad8a62e3b7ed14ceb24364663603c",
+    "prepare-android.sh": "c7f7e7ee11168d8882314d0b25ad8b5a37e8ac257833a291446d13bd41fea582",
+    "service.json": "829ce8de7956271d54d4ba33537bd7131cc047cd156ba6b8ffa90932fa57ad2f",
+    "zx-package.json": "c471977cc0fe287e8875f628d78eb931d6f9ac56aac875b7d994bf3cb5febfc6"
+  },
+  "status": "reviewed-with-findings",
+  "findings": [
+    {
+      "id": "AUDIO-1",
+      "severity": "medium",
+      "status": "open",
+      "title": "Sequence time conversion can exceed the frame index range",
+      "files": [
+        "client.c",
+        "native.c"
+      ],
+      "evidence": "The client forwards sequence times as numbers. The provider converts start and duration to size_t frame counts before checking them against the decoded audio range.",
+      "recommendation": "Bound finite time values against the available frame count before converting them to an integer."
+    },
+    {
+      "id": "AUDIO-2",
+      "severity": "low",
+      "status": "open",
+      "title": "Active voices have a shared runtime cost",
+      "files": [
+        "native.c"
+      ],
+      "evidence": "Each request has an input and sequence bound. The voice list can grow across accepted calls, and active voices retain decoded audio while they are in use.",
+      "recommendation": "Budget simultaneous play requests from the application."
+    }
+  ],
+  "limitations": [
+    "Source inspection covers the typed client and local provider glue. Opusfile, libsamplerate, PulseAudio, AAudio and hardware playback are separate scopes."
+  ],
+  "quantum": {
+    "classification": "not-applicable",
+    "algorithms": [],
+    "notes": "This scope handles application data and provider calls."
+  },
+  "references": [
+    {
+      "title": "Reviewed native service",
+      "url": "https://git.waozi.xyz/ziran/audio/src/commit/560eb3b2fe0e705c2a406e81c665822a8725f330/native.c",
+      "accessed_at": "2026-12-10"
+    },
+    {
+      "title": "Reviewed typed client",
+      "url": "https://git.waozi.xyz/ziran/audio/src/commit/560eb3b2fe0e705c2a406e81c665822a8725f330/client.c",
+      "accessed_at": "2026-12-10"
+    }
+  ],
+  "scope": "The C client applies the established defaults and constructs voice and sequence requests using runtime resource indices. The native service validates the sequence length, uses a mutex for the voice and decoded-sample lists, and chooses the platform audio sink.",
+  "verification": "Local checks covered Linux WAV duration and unavailable sink behavior, Lua, eleven Chromium request and reply cases, and Android provider linkage for both ARM ABIs."
+}
