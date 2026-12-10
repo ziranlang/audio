@@ -1,6 +1,6 @@
 # Audio
 
-Sound playback for Ziran applications. Import an Opus (`.opus`) or WAV (`.wav`)
+Sound playback. Import an Opus (`.opus`) or WAV (`.wav`)
 file and play it:
 
 ```ts
@@ -18,7 +18,7 @@ of sounds (`{ sound, start, duration }` in seconds) and pauses
 control them, `loop: true` repeats a sound until stopped, and `duration`
 returns a sound's length in seconds.
 
-The Tao compiler stores imported sounds as `audio/ogg` or `audio/wav` ZX
+The Ziran compiler stores imported sounds as `audio/ogg` or `audio/wav`
 resources. On Linux the `audio` service decodes each sound once (Ogg Opus with
 opusfile; 8/16/24/32-bit PCM or float WAV at any rate, converted to 48 kHz with
 libsamplerate's best sinc converter), keeps up to 256 MiB of decoded sound,
@@ -38,4 +38,4 @@ that event returns 0. Duration queries work before activation.
 
 The previous Ziran package that lived in this repository (`.zi` Opus
 encoding/decoding, resampling and an `audio` command) remains in the history
-before the Tao module.
+before the Ziran module.
