@@ -155,6 +155,97 @@ static ZxValue load_call(ZxRuntime *r, ZxValue state, const char *op) {
   return call(r, field(r, state, "host"), keys, values, 2);
 }
 
+typedef struct {
+  unsigned char *bytes;
+  size_t length, offset;
+} AudioInput;
+
+static void dispose_input(void *data) {
+  AudioInput *input = data;
+  free(input->bytes);
+  free(input);
+}
+
+static const ZxClass input_class = {.name = "audio encoded input",
+                                    .finalize = dispose_input};
+
+static ZxValue snapshot_input(ZxRuntime *r, ZxValue source) {
+  if (source.type != ZX_ARRAY || !source.heap->length ||
+      source.heap->length > AUDIO_UPLOAD_BYTES) {
+    return zx_void();
+  }
+  AudioInput *input = calloc(1, sizeof *input);
+  if (!input) {
+    return zx_void();
+  }
+  input->length = source.heap->length;
+  input->bytes = malloc(input->length);
+  if (!input->bytes) {
+    dispose_input(input);
+    return zx_void();
+  }
+  for (size_t i = 0; i < input->length; i++) {
+    ZxValue byte = source.heap->items[i];
+    if (byte.type != ZX_NUMBER || !(byte.number >= 0 && byte.number <= 255) ||
+        floor(byte.number) != byte.number) {
+      dispose_input(input);
+      return zx_void();
+    }
+    input->bytes[i] = (unsigned char)byte.number;
+  }
+  return zx_userdata(r, &input_class, input, zx_void());
+}
+
+static void clear_input(ZxRuntime *r, ZxValue state, AudioInput *input) {
+  if (input) {
+    free(input->bytes);
+    input->bytes = NULL;
+  }
+  zx_set(r, state, zx_utf8(r, "input"), zx_void());
+}
+
+/* Bound each poll, so large uploads leave room for other work and collection. */
+static int send_input(ZxRuntime *r, ZxValue state, AudioInput *input) {
+  ZxValue transport = field(r, state, "host");
+  ZxValue id = field(r, state, "id");
+  if (id.type != ZX_NUMBER || id.number <= 0) {
+    ZxValue keys[] = {zx_utf8(r, "op"), zx_utf8(r, "size")};
+    ZxValue values[] = {zx_utf8(r, "loadBegin"), zx_number((double)input->length)};
+    id = field(r, call(r, transport, keys, values, 2), "id");
+    if (id.type != ZX_NUMBER || id.number <= 0) {
+      return -1;
+    }
+    zx_set(r, state, zx_utf8(r, "id"), id);
+  }
+  ZxValue *chunk = malloc(AUDIO_UPLOAD_CHUNK * sizeof *chunk);
+  if (!chunk) {
+    return -1;
+  }
+  for (int part = 0; part < 4 && input->offset < input->length; part++) {
+    size_t length = input->length - input->offset;
+    if (length > AUDIO_UPLOAD_CHUNK) {
+      length = AUDIO_UPLOAD_CHUNK;
+    }
+    for (size_t i = 0; i < length; i++) {
+      chunk[i] = zx_number(input->bytes[input->offset + i]);
+    }
+    ZxValue keys[] = {zx_utf8(r, "op"), zx_utf8(r, "id"), zx_utf8(r, "offset"),
+                      zx_utf8(r, "bytes")};
+    ZxValue values[] = {zx_utf8(r, "loadChunk"), id, zx_number((double)input->offset),
+                        zx_array(r, chunk, length)};
+    if (!is_true(field(r, call(r, transport, keys, values, 4), "ok"))) {
+      free(chunk);
+      return -1;
+    }
+    input->offset += length;
+  }
+  free(chunk);
+  if (input->offset < input->length) {
+    return 0;
+  }
+  return is_true(field(r, load_call(r, state, "loadFinish"), "ok")) ? 1 : -1;
+}
+
 static ZxValue load_poll(ZxRuntime *r, ZxValue self, const ZxValue *args,
                          size_t count) {
   (void)args;
@@ -163,6 +254,20 @@ static ZxValue load_poll(ZxRuntime *r, ZxValue self, const ZxValue *args,
   ZxValue final = field(r, state, "final");
   if (final.type != ZX_VOID) {
     return final;
+  }
+  AudioInput *input = zx_userdata_data(field(r, state, "input"), &input_class);
+  if (input) {
+    int sent = send_input(r, state, input);
+    if (!sent) {
+      return load_state(r, "pending");
+    }
+    clear_input(r, state, input);
+    if (sent < 0) {
+      load_call(r, state, "unload");
+      final = load_state(r, "failed");
+      zx_set(r, state, zx_utf8(r, "final"), final);
+      return final;
+    }
   }
   ZxValue result = load_call(r, state, "loadPoll");
   ZxValue index = field(r, result, "sound");
@@ -185,6 +290,7 @@ static ZxValue load_cancel(ZxRuntime *r, ZxValue self, const ZxValue *args,
   (void)args;
   (void)count;
   ZxValue state = self.heap->items[0];
+  clear_input(r, state, zx_userdata_data(field(r, state, "input"), &input_class));
   load_call(r, state, "unload");
   zx_set(r, state, zx_utf8(r, "final"), load_state(r, "failed"));
   return zx_void();
@@ -193,49 +299,15 @@ static ZxValue load_cancel(ZxRuntime *r, ZxValue self, const ZxValue *args,
 static ZxValue load_sound(ZxRuntime *r, ZxValue self, const ZxValue *args,
                           size_t count) {
   (void)self;
-  ZxValue keys[] = {zx_utf8(r, "host"), zx_utf8(r, "id"), zx_utf8(r, "final")};
-  ZxValue values[] = {count > 0 ? args[0] : zx_void(), zx_number(0), zx_void()};
-  ZxValue state = zx_object(r, keys, values, 3);
+  ZxValue input = count == 2 ? snapshot_input(r, args[1]) : zx_void();
+  ZxValue keys[] = {zx_utf8(r, "host"), zx_utf8(r, "id"), zx_utf8(r, "final"),
+                    zx_utf8(r, "input")};
+  ZxValue values[] = {count > 0 ? args[0] : zx_void(), zx_number(0),
+                      input.type == ZX_VOID ? load_state(r, "failed") : zx_void(),
+                      input};
+  ZxValue state = zx_object(r, keys, values, 4);
   ZxRoots roots = {r->roots, &state, 1};
   r->roots = &roots;
-  int valid = count == 2 && args[1].type == ZX_ARRAY && args[1].heap->length > 0 &&
-              args[1].heap->length <= AUDIO_UPLOAD_BYTES;
-  for (size_t i = 0; valid && i < args[1].heap->length; i++) {
-    ZxValue byte = args[1].heap->items[i];
-    valid = byte.type == ZX_NUMBER && byte.number >= 0 && byte.number <= 255 &&
-            floor(byte.number) == byte.number;
-  }
-  if (valid) {
-    ZxValue names[] = {zx_utf8(r, "op"), zx_utf8(r, "size")};
-    ZxValue data[] = {zx_utf8(r, "loadBegin"), zx_number((double)args[1].heap->length)};
-    ZxValue id = field(r, call(r, args[0], names, data, 2), "id");
-    valid = id.type == ZX_NUMBER && id.number > 0;
-    if (valid) {
-      zx_set(r, state, zx_utf8(r, "id"), id);
-      for (size_t offset = 0; valid && offset < args[1].heap->length;) {
-        size_t length = args[1].heap->length - offset;
-        if (length > AUDIO_UPLOAD_CHUNK) {
-          length = AUDIO_UPLOAD_CHUNK;
-        }
-        ZxValue chunk_keys[] = {zx_utf8(r, "op"), zx_utf8(r, "id"),
-                                zx_utf8(r, "offset"), zx_utf8(r, "bytes")};
-        ZxValue chunk_values[] = {zx_utf8(r, "loadChunk"), id,
-                                  zx_number((double)offset),
-                                  zx_array(r, args[1].heap->items + offset, length)};
-        valid = is_true(field(r, call(r, args[0], chunk_keys, chunk_values, 4), "ok"));
-        offset += length;
-      }
-      if (valid) {
-        valid = is_true(field(r, load_call(r, state, "loadFinish"), "ok"));
-      }
-      if (!valid) {
-        load_call(r, state, "unload");
-      }
-    }
-  }
-  if (!valid) {
-    zx_set(r, state, zx_utf8(r, "final"), load_state(r, "failed"));
-  }
   ZxValue method_keys[] = {zx_utf8(r, "poll"), zx_utf8(r, "cancel")};
   ZxValue methods[] = {zx_native_closure(r, load_poll, &state, 1),
                        zx_native_closure(r, load_cancel, &state, 1)};

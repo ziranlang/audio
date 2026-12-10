@@ -28,13 +28,16 @@ type Command =
   | { seconds: number }
   | { error: string }
   | { op: "prepare"; sounds: number[]; duration: boolean }
-  | { op: "decode"; id: number; bytes: number[] }
+  | { op: "decode"; id: number; size: number }
   | { op: "loadPoll"; id: number }
   | { op: "unload"; id: number };
 
 type Host = {
   native(
-    name: string
+    name: "audio.webReadUpload"
+  ): (id: number, offset: number) => string | undefined;
+  native(
+    name: "audio.webCommand"
   ): (
     request: string,
     lengths: number[],
@@ -165,9 +168,21 @@ export async function prepare(host: Host, resources: Resource[]) {
     delete uploadLengths[id];
   }
 
-  function decode(id: number, bytes: number[]) {
+  function decode(id: number, size: number) {
+    const read = host.native("audio.webReadUpload");
+    const bytes = new Uint8Array(size);
+    for (let offset = 0; offset < size;) {
+      const chunk = read(id, offset);
+      if (!chunk || chunk.length > size - offset) {
+        return { error: "decode" };
+      }
+      for (let i = 0; i < chunk.length; i++) {
+        bytes[offset + i] = chunk.charCodeAt(i);
+      }
+      offset += chunk.length;
+    }
     loads.set(id, "pending");
-    void decodeBytes(new Uint8Array(bytes)).then((sound) => {
+    void decodeBytes(bytes).then((sound) => {
       if (closed || loads.get(id) !== "pending") {
         return;
       }
@@ -409,7 +424,7 @@ export async function prepare(host: Host, resources: Resource[]) {
         return JSON.stringify(command);
       }
       if (command.op === "decode") {
-        return JSON.stringify(decode(command.id, command.bytes));
+        return JSON.stringify(decode(command.id, command.size));
       }
       if (command.op === "loadPoll") {
         const state = loads.get(command.id);

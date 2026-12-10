@@ -185,20 +185,11 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
     if (!upload || upload->used != upload->size) {
       return error(runtime, "load");
     }
-    ZxValue *bytes = malloc(upload->size * sizeof *bytes);
-    if (!bytes) {
-      audio_upload_drop(upload);
-      return error(runtime, "memory");
-    }
-    for (size_t i = 0; i < upload->size; i++) {
-      bytes[i] = zx_number(upload->bytes[i]);
-    }
+    upload->finished = 1;
     ZxValue keys[] = {zx_utf8(runtime, "op"), zx_utf8(runtime, "id"),
-                      zx_utf8(runtime, "bytes")};
+                      zx_utf8(runtime, "size")};
     ZxValue values[] = {zx_utf8(runtime, "decode"), zx_number(upload->id),
-                        zx_array(runtime, bytes, upload->size)};
-    free(bytes);
-    audio_upload_drop(upload);
+                        zx_number((double)upload->size)};
     return zx_object(runtime, keys, values, 3);
   }
   if (is(operation, "loadPoll") || is(operation, "unload")) {
@@ -241,6 +232,33 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
   return error(runtime, "request");
 }
 
+/* The browser copies each octet as a code unit without creating ZX numbers. */
+static ZxValue read_upload(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
+                           size_t count) {
+  if (count != 2) {
+    return zx_void();
+  }
+  AudioUploads *uploads = zx_userdata_data(self.heap->items[0], &uploads_class);
+  AudioUpload *upload = audio_upload_find(uploads, number(args[0], 0));
+  double offset = number(args[1], -1);
+  if (!upload || !upload->finished || !(offset >= 0 && offset < upload->size) ||
+      floor(offset) != offset) {
+    return zx_void();
+  }
+  size_t start = (size_t)offset, length = upload->size - start;
+  if (length > AUDIO_UPLOAD_CHUNK) {
+    length = AUDIO_UPLOAD_CHUNK;
+  }
+  uint16_t units[AUDIO_UPLOAD_CHUNK];
+  for (size_t i = 0; i < length; i++) {
+    units[i] = upload->bytes[start + i];
+  }
+  if (start + length == upload->size) {
+    audio_upload_drop(upload);
+  }
+  return zx_string(runtime, units, length);
+}
+
 void zx_audio_web_register(ZxRuntime *runtime) {
   AudioUploads *uploads = calloc(1, sizeof *uploads);
   if (!uploads) {
@@ -249,4 +267,6 @@ void zx_audio_web_register(ZxRuntime *runtime) {
   uploads->next = WEB_UPLOAD_FIRST - 1;
   ZxValue state = zx_userdata(runtime, &uploads_class, uploads, zx_void());
   zx_register_native_with_captures(runtime, "audio.webCommand", command, &state, 1);
+  zx_register_native_with_captures(runtime, "audio.webReadUpload", read_upload, &state,
+                                   1);
 }
