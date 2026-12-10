@@ -1,9 +1,18 @@
 #include "protocol.h"
 #include "zx/json.h"
+#include "upload.h"
 
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+
+static void dispose_uploads(void *data) {
+  audio_upload_dispose(data);
+  free(data);
+}
+
+static const ZxClass uploads_class = {.name = "audio uploads",
+                                      .finalize = dispose_uploads};
 
 static ZxValue field(ZxRuntime *runtime, ZxValue value, const char *key) {
   return value.type == ZX_OBJECT ? zx_get(runtime, value, zx_utf8(runtime, key))
@@ -108,13 +117,69 @@ static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
 
 static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
                        size_t count) {
-  (void)self;
   if (count != 2 || args[0].type != ZX_STRING || args[0].heap->length > 65536 ||
       args[1].type != ZX_ARRAY) {
     return error(runtime, "request");
   }
   ZxValue request = field(runtime, zx_json_parse(runtime, args[0], 1), "value");
   ZxValue operation = field(runtime, request, "op");
+  AudioUploads *uploads = zx_userdata_data(self.heap->items[0], &uploads_class);
+  if (is(operation, "loadBegin")) {
+    if (!uploads->next) {
+      uploads->next = (uint32_t)args[1].heap->length;
+    }
+    AudioUpload *upload =
+        audio_upload_begin(uploads, number(field(runtime, request, "size"), 0));
+    if (!upload) {
+      return error(runtime, "load");
+    }
+    ZxValue key = zx_utf8(runtime, "id"), value = zx_number(upload->id);
+    return zx_object(runtime, &key, &value, 1);
+  }
+  if (is(operation, "loadChunk")) {
+    AudioUpload *upload =
+        audio_upload_find(uploads, number(field(runtime, request, "id"), 0));
+    if (!audio_upload_chunk(upload, number(field(runtime, request, "offset"), -1),
+                            field(runtime, request, "bytes"))) {
+      return error(runtime, "chunk");
+    }
+    ZxValue key = zx_utf8(runtime, "ok"), value = zx_boolean(1);
+    return zx_object(runtime, &key, &value, 1);
+  }
+  if (is(operation, "loadFinish")) {
+    AudioUpload *upload =
+        audio_upload_find(uploads, number(field(runtime, request, "id"), 0));
+    if (!upload || upload->used != upload->size) {
+      return error(runtime, "load");
+    }
+    ZxValue *bytes = malloc(upload->size * sizeof *bytes);
+    if (!bytes) {
+      audio_upload_drop(upload);
+      return error(runtime, "memory");
+    }
+    for (size_t i = 0; i < upload->size; i++) {
+      bytes[i] = zx_number(upload->bytes[i]);
+    }
+    ZxValue keys[] = {zx_utf8(runtime, "op"), zx_utf8(runtime, "id"),
+                      zx_utf8(runtime, "bytes")};
+    ZxValue values[] = {zx_utf8(runtime, "decode"), zx_number(upload->id),
+                        zx_array(runtime, bytes, upload->size)};
+    free(bytes);
+    audio_upload_drop(upload);
+    return zx_object(runtime, keys, values, 3);
+  }
+  if (is(operation, "loadPoll") || is(operation, "unload")) {
+    double id = number(field(runtime, request, "id"), 0);
+    if (!(id > 0 && id <= uploads->next && floor(id) == id)) {
+      return error(runtime, "load");
+    }
+    if (is(operation, "unload")) {
+      audio_upload_drop(audio_upload_find(uploads, id));
+    }
+    ZxValue keys[] = {zx_utf8(runtime, "op"), zx_utf8(runtime, "id")};
+    ZxValue values[] = {operation, zx_number(id)};
+    return zx_object(runtime, keys, values, 2);
+  }
   if (is(operation, "play") || is(operation, "sequence")) {
     return play(runtime, request, args[1], is(operation, "sequence"));
   }
@@ -140,5 +205,10 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
 }
 
 void zx_audio_web_register(ZxRuntime *runtime) {
-  zx_register_native(runtime, "audio.webCommand", command);
+  AudioUploads *uploads = calloc(1, sizeof *uploads);
+  if (!uploads) {
+    zx_error("cannot allocate audio uploads");
+  }
+  ZxValue state = zx_userdata(runtime, &uploads_class, uploads, zx_void());
+  zx_register_native_with_captures(runtime, "audio.webCommand", command, &state, 1);
 }

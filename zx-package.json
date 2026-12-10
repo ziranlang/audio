@@ -13,6 +13,7 @@
       "decode.c",
       "decode.h",
       "protocol.h",
+      "upload.h",
       "android_sink.c",
       "android_sink.h",
       "web.c",

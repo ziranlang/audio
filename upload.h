@@ -1,0 +1,90 @@
+#ifndef ZIRAN_AUDIO_UPLOAD_H
+#define ZIRAN_AUDIO_UPLOAD_H
+
+#include "zx/runtime.h"
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+enum {
+  AUDIO_UPLOAD_BYTES = 16 * 1024 * 1024,
+  AUDIO_UPLOAD_SLOTS = 4,
+  AUDIO_UPLOAD_CHUNK = 8192
+};
+
+typedef struct {
+  uint32_t id;
+  unsigned char *bytes;
+  size_t size, used;
+  int finished;
+} AudioUpload;
+
+typedef struct {
+  uint32_t next;
+  AudioUpload slots[AUDIO_UPLOAD_SLOTS];
+} AudioUploads;
+
+static inline AudioUpload *audio_upload_find(AudioUploads *uploads, double id) {
+  for (int i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
+    if (uploads->slots[i].id && uploads->slots[i].id == id) {
+      return &uploads->slots[i];
+    }
+  }
+  return NULL;
+}
+
+static inline void audio_upload_drop(AudioUpload *upload) {
+  if (upload) {
+    free(upload->bytes);
+    *upload = (AudioUpload){0};
+  }
+}
+
+static inline AudioUpload *audio_upload_begin(AudioUploads *uploads, double size) {
+  if (!(size > 0 && size <= AUDIO_UPLOAD_BYTES && floor(size) == size) ||
+      uploads->next == UINT32_MAX) {
+    return NULL;
+  }
+  for (int i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
+    AudioUpload *upload = &uploads->slots[i];
+    if (!upload->id) {
+      unsigned char *bytes = malloc((size_t)size);
+      if (!bytes) {
+        return NULL;
+      }
+      *upload =
+          (AudioUpload){.id = ++uploads->next, .bytes = bytes, .size = (size_t)size};
+      return upload;
+    }
+  }
+  return NULL;
+}
+
+/* Validate the whole chunk before accepting any of it. */
+static inline int audio_upload_chunk(AudioUpload *upload, double offset,
+                                     ZxValue bytes) {
+  if (!upload || upload->finished || offset != (double)upload->used ||
+      bytes.type != ZX_ARRAY || !bytes.heap->length ||
+      bytes.heap->length > AUDIO_UPLOAD_CHUNK ||
+      bytes.heap->length > upload->size - upload->used) {
+    return 0;
+  }
+  for (size_t i = 0; i < bytes.heap->length; i++) {
+    ZxValue byte = bytes.heap->items[i];
+    if (byte.type != ZX_NUMBER || !(byte.number >= 0 && byte.number <= 255) ||
+        floor(byte.number) != byte.number) {
+      return 0;
+    }
+  }
+  for (size_t i = 0; i < bytes.heap->length; i++) {
+    upload->bytes[upload->used++] = (unsigned char)bytes.heap->items[i].number;
+  }
+  return 1;
+}
+
+static inline void audio_upload_dispose(AudioUploads *uploads) {
+  for (int i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
+    audio_upload_drop(&uploads->slots[i]);
+  }
+}
+#endif

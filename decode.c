@@ -1,6 +1,7 @@
 #include "decode.h"
 
 #include <opusfile.h>
+#include <math.h>
 #include <samplerate.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -8,7 +9,8 @@
 
 #define MAX_FRAMES (AUDIO_RATE * 60 * 30)
 
-static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out) {
+static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out,
+                       size_t max_frames) {
   int error = 0;
   OggOpusFile *file = op_open_memory(bytes, length, &error);
   if (!file) {
@@ -16,29 +18,21 @@ static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out)
   }
   size_t capacity = AUDIO_RATE * 4, frames = 0;
   ogg_int64_t total = op_pcm_total(file, -1);
-  if (total > 0 && total < MAX_FRAMES) {
-    capacity = (size_t)total + 1;
+  if (total < 0 || (uint64_t)total > max_frames) {
+    op_free(file);
+    return 0;
   }
+  if (total > 0) {
+    capacity = (size_t)total;
+  }
+  if (capacity > max_frames) {
+    capacity = max_frames;
+  }
+  float packet[5760 * AUDIO_CHANNELS];
   float *samples = malloc(capacity * AUDIO_CHANNELS * sizeof *samples);
   while (samples) {
-    if (frames + 5760 > capacity) {
-      if (capacity * 2 > MAX_FRAMES) {
-        free(samples);
-        samples = NULL;
-        break;
-      }
-      float *grown = realloc(samples, capacity * 2 * AUDIO_CHANNELS * sizeof *grown);
-      if (!grown) {
-        free(samples);
-        samples = NULL;
-        break;
-      }
-      samples = grown;
-      capacity *= 2;
-    }
-    int read = op_read_float_stereo(file, samples + frames * AUDIO_CHANNELS,
-                                    (int)((capacity - frames) * AUDIO_CHANNELS));
-    if (read < 0) {
+    int read = op_read_float_stereo(file, packet, 5760 * AUDIO_CHANNELS);
+    if (read < 0 || (size_t)read > max_frames - frames) {
       free(samples);
       samples = NULL;
       break;
@@ -46,10 +40,30 @@ static int decode_opus(const unsigned char *bytes, size_t length, AudioPcm *out)
     if (read == 0) {
       break;
     }
+    if (frames + (size_t)read > capacity) {
+      size_t grown_capacity = capacity * 2;
+      if (grown_capacity < frames + (size_t)read) {
+        grown_capacity = frames + (size_t)read;
+      }
+      if (grown_capacity > max_frames) {
+        grown_capacity = max_frames;
+      }
+      float *grown = realloc(samples, grown_capacity * AUDIO_CHANNELS * sizeof *grown);
+      if (!grown) {
+        free(samples);
+        samples = NULL;
+        break;
+      }
+      samples = grown;
+      capacity = grown_capacity;
+    }
+    memcpy(samples + frames * AUDIO_CHANNELS, packet,
+           (size_t)read * AUDIO_CHANNELS * sizeof *samples);
     frames += (size_t)read;
   }
   op_free(file);
-  if (!samples) {
+  if (!samples || !frames) {
+    free(samples);
     return 0;
   }
   out->samples = samples;
@@ -87,7 +101,8 @@ static float sample(const unsigned char *p, int format, int bits) {
   }
 }
 
-static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) {
+static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out,
+                      size_t max_frames) {
   if (length < 12 || memcmp(bytes, "RIFF", 4) || memcmp(bytes + 8, "WAVE", 4)) {
     return 0;
   }
@@ -126,6 +141,11 @@ static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) 
   if (!frames || frames > MAX_FRAMES) {
     return 0;
   }
+  double ratio = (double)AUDIO_RATE / rate;
+  double target = (double)frames * ratio;
+  if (target > (double)max_frames) {
+    return 0;
+  }
 
   float *source = malloc(frames * AUDIO_CHANNELS * sizeof *source);
   if (!source) {
@@ -135,6 +155,10 @@ static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) 
     const unsigned char *p = data + frame * stride;
     float left = sample(p, format, bits);
     float right = channels == 2 ? sample(p + bits / 8, format, bits) : left;
+    if (!isfinite(left) || !isfinite(right)) {
+      free(source);
+      return 0;
+    }
     source[frame * 2] = left;
     source[frame * 2 + 1] = right;
   }
@@ -144,8 +168,10 @@ static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) 
     return 1;
   }
 
-  double ratio = (double)AUDIO_RATE / rate;
-  size_t converted = (size_t)((double)frames * ratio) + 16;
+  size_t converted = (size_t)target + 16;
+  if (converted > max_frames) {
+    converted = max_frames;
+  }
   float *samples = malloc(converted * AUDIO_CHANNELS * sizeof *samples);
   if (!samples) {
     free(source);
@@ -168,8 +194,19 @@ static int decode_wav(const unsigned char *bytes, size_t length, AudioPcm *out) 
 }
 
 int audio_decode(const unsigned char *bytes, size_t length, AudioPcm *out) {
-  if (length >= 4 && !memcmp(bytes, "OggS", 4)) {
-    return decode_opus(bytes, length, out);
+  return audio_decode_limited(bytes, length, out, MAX_FRAMES);
+}
+
+int audio_decode_limited(const unsigned char *bytes, size_t length, AudioPcm *out,
+                         size_t max_frames) {
+  if (!bytes || !out || !max_frames) {
+    return 0;
   }
-  return decode_wav(bytes, length, out);
+  if (max_frames > MAX_FRAMES) {
+    max_frames = MAX_FRAMES;
+  }
+  if (length >= 4 && !memcmp(bytes, "OggS", 4)) {
+    return decode_opus(bytes, length, out, max_frames);
+  }
+  return decode_wav(bytes, length, out, max_frames);
 }

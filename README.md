@@ -18,6 +18,15 @@ of sounds (`{ sound, start, duration }` in seconds) and pauses
 control them, `loop: true` repeats a sound until stopped, and `duration`
 returns a sound's length in seconds.
 
+Downloaded Opus and WAV bytes use `load(bytes)`. Its `poll()` returns
+`{ state: "pending" }`, `{ state: "ready", sound }` or `{ state: "failed" }`.
+The ready sound works with `play`, `playSequence` and `duration`. Call
+`release(sound)` when finished; this also stops voices using that sound.
+`cancel()` cancels a pending load or releases its completed sound. A load accepts
+up to 16 MiB of encoded bytes, with at most four uploads in progress. Downloaded
+sounds remain allocated until released and share the 256 MiB decoded cache
+limit. Invalid input, decoding failure or exhausted capacity returns `failed`.
+
 The Ziran compiler stores imported sounds as `audio/ogg` or `audio/wav`
 resources. On Linux the `audio` service decodes each sound once (Ogg Opus with
 opusfile; 8/16/24/32-bit PCM or float WAV at any rate, converted to 48 kHz with
@@ -35,6 +44,8 @@ the imported resources with Web Audio before starting the runtime, and schedules
 the validated clip ranges through its Web Audio graph. The browser opens its
 audio context on a trusted pointer or keyboard event. A play request before
 that event returns 0. Duration queries work before activation.
+Downloaded sounds decode asynchronously in the browser and use the same
+activation and playback controls as imported resources.
 
 The previous Ziran package that lived in this repository (`.zi` Opus
 encoding/decoding, resampling and an `audio` command) remains in the history

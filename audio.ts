@@ -17,9 +17,29 @@ export interface PlayOptions {
   loop?: boolean;
 }
 
+/** A decoded downloaded sound, owned by this audio service until released. */
+export interface LoadedSound {
+  readonly __ziranAudioSound: number;
+}
+
+export type Sound = Resource | LoadedSound;
+export type LoadResult =
+  { state: "pending" } | { state: "ready"; sound: LoadedSound } | { state: "failed" };
+
+/** Decode up to 16 MiB of encoded audio. Poll until ready, then release the
+    sound when finished. Cancelling also releases a completed load. */
+export function load(bytes: number[]): { poll: () => LoadResult; cancel: () => void } {
+  return loadSound(host, bytes);
+}
+
+/** Stop voices using this downloaded sound and free it. */
+export function release(sound: LoadedSound): void {
+  releaseSound(host, sound);
+}
+
 /** One part of a sequence: a range of a sound, or a pause. Times in seconds. */
 export interface Part {
-  sound?: Resource;
+  sound?: Sound;
   /** Where to start in the sound. */
   start?: number;
   /** How much of the sound to play; to its end when omitted. */
@@ -30,11 +50,8 @@ export interface Part {
 
 type Transport = (request: string) => string | undefined;
 const host = service("audio");
-const playSound: (
-  transport: Transport,
-  sound: Resource,
-  options: PlayOptions
-) => number = native("audio.play");
+const playSound: (transport: Transport, sound: Sound, options: PlayOptions) => number =
+  native("audio.play");
 const playParts: (transport: Transport, parts: Part[], options: PlayOptions) => number =
   native("audio.playSequence");
 const stopVoice: (transport: Transport, voice: number) => void = native("audio.stop");
@@ -46,11 +63,20 @@ const voicePlaying: (transport: Transport, voice: number) => boolean =
   native("audio.isPlaying");
 const setVoiceVolume: (transport: Transport, voice: number, volume: number) => void =
   native("audio.setVolume");
-const soundDuration: (transport: Transport, sound: Resource) => number =
+const soundDuration: (transport: Transport, sound: Sound) => number =
   native("audio.duration");
+const loadSound: (
+  transport: Transport,
+  bytes: number[]
+) => {
+  poll: () => LoadResult;
+  cancel: () => void;
+} = native("audio.load");
+const releaseSound: (transport: Transport, sound: LoadedSound) => void =
+  native("audio.release");
 
 /** Starts a sound and returns its voice, or 0 when it cannot play. */
-export function play(sound: Resource, options: PlayOptions = {}): number {
+export function play(sound: Sound, options: PlayOptions = {}): number {
   return playSound(host, sound, options);
 }
 
@@ -85,6 +111,6 @@ export function setVolume(voice: number, volume: number) {
 }
 
 /** The sound's length in seconds, or 0 when it cannot be decoded. */
-export function duration(sound: Resource): number {
+export function duration(sound: Sound): number {
   return soundDuration(host, sound);
 }

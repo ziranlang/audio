@@ -18,4 +18,8 @@ typedef struct {
  */
 int audio_decode(const unsigned char *bytes, size_t length, AudioPcm *out);
 
+/* Same format, rejecting a sound before its decoded allocation exceeds the limit. */
+int audio_decode_limited(const unsigned char *bytes, size_t length, AudioPcm *out,
+                         size_t max_frames);
+
 #endif

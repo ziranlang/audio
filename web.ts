@@ -22,7 +22,14 @@ interface Control {
   volume: number;
 }
 
-type Command = Playback | Control | { seconds: number } | { error: string };
+type Command =
+  | Playback
+  | Control
+  | { seconds: number }
+  | { error: string }
+  | { op: "decode"; id: number; bytes: number[] }
+  | { op: "loadPoll"; id: number }
+  | { op: "unload"; id: number };
 
 type Host = {
   native(name: string): (request: string, lengths: number[]) => Command;
@@ -68,6 +75,8 @@ export async function prepare(host: Host, resources: Resource[]) {
   let next = 0;
   let closed = false;
   const voices = new Map<number, Voice>();
+  const loads = new Map<number, "pending" | "ready" | "failed">();
+  const downloaded = new Set<number>();
   const activation = new AbortController();
   const options = { capture: true, signal: activation.signal };
 
@@ -86,10 +95,60 @@ export async function prepare(host: Host, resources: Resource[]) {
     }
   }
 
-  if (embedded.length) {
-    addEventListener("pointerup", unlock, options);
-    addEventListener("keydown", unlock, options);
-    addEventListener("click", unlock, options);
+  addEventListener("pointerup", unlock, options);
+  addEventListener("keydown", unlock, options);
+  addEventListener("click", unlock, options);
+
+  function unload(id: number) {
+    loads.delete(id);
+    if (!downloaded.delete(id)) {
+      return;
+    }
+    for (const voice of voices.values()) {
+      if (voice.settings.clips.some((clip) => clip.sound === id)) {
+        release(voice);
+      }
+    }
+    sounds[id] = undefined;
+    lengths[id] = 0;
+  }
+
+  function decode(id: number, bytes: number[]) {
+    loads.set(id, "pending");
+    if (typeof OfflineAudioContext !== "function") {
+      loads.set(id, "failed");
+      return { ok: true };
+    }
+    try {
+      const decoder = new OfflineAudioContext(2, 1, rate);
+      void decoder.decodeAudioData(new Uint8Array(bytes).buffer).then(
+        (sound) => {
+          if (closed || loads.get(id) !== "pending") {
+            return;
+          }
+          let frames = sound.length;
+          for (const index of downloaded) {
+            frames += lengths[index];
+          }
+          if (!sound.length || frames * 8 > 256 * 1024 * 1024) {
+            loads.set(id, "failed");
+            return;
+          }
+          sounds[id] = sound;
+          lengths[id] = sound.length;
+          downloaded.add(id);
+          loads.set(id, "ready");
+        },
+        () => {
+          if (!closed && loads.get(id) === "pending") {
+            loads.set(id, "failed");
+          }
+        }
+      );
+    } catch {
+      loads.set(id, "failed");
+    }
+    return { ok: true };
   }
 
   function clearSources(voice: Voice) {
@@ -268,6 +327,23 @@ export async function prepare(host: Host, resources: Resource[]) {
       if (!("op" in command)) {
         return JSON.stringify(command);
       }
+      if (command.op === "decode") {
+        return JSON.stringify(decode(command.id, command.bytes));
+      }
+      if (command.op === "loadPoll") {
+        const state = loads.get(command.id);
+        if (state === "pending") {
+          return JSON.stringify({ pending: true });
+        }
+        loads.delete(command.id);
+        return JSON.stringify(
+          state === "ready" ? { sound: command.id } : { error: "decode" }
+        );
+      }
+      if (command.op === "unload") {
+        unload(command.id);
+        return "{}";
+      }
       return JSON.stringify(command.op === "play" ? play(command) : control(command));
     },
     dispose() {
@@ -277,6 +353,8 @@ export async function prepare(host: Host, resources: Resource[]) {
         release(voice);
       }
       sounds.length = 0;
+      loads.clear();
+      downloaded.clear();
       if (context !== undefined) {
         void context.close();
         context = undefined;
