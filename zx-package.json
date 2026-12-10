@@ -2,12 +2,21 @@
   "format": 1,
   "name": "ziran/audio",
   "description": "Sound playback for Tao applications: Opus and WAV, mixed voices.",
-  "entries": {"audio": {"source": "audio.ts", "kind": "library"}},
+  "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
   "dependencies": {},
   "hosts": {
     "service": "service.json",
     "native": "native.json",
     "link_service": true,
-    "include": ["native.c", "decode.c", "decode.h", "android_sink.c", "android_sink.h"]
+    "include": [
+      "native.c",
+      "decode.c",
+      "decode.h",
+      "protocol.h",
+      "android_sink.c",
+      "android_sink.h",
+      "web.c",
+      "web.ts"
+    ]
   }
 }

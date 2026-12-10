@@ -1,5 +1,9 @@
 #include "zx/json.h"
 
+#ifdef __EMSCRIPTEN__
+void zx_audio_web_register(ZxRuntime *runtime);
+#endif
+
 static ZxValue field(ZxRuntime *r, ZxValue object, const char *key) {
   return zx_get(r, object, zx_utf8(r, key));
 }
@@ -147,4 +151,7 @@ void zx_audio_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "audio.isPlaying", is_playing);
   zx_register_native(r, "audio.setVolume", set_volume);
   zx_register_native(r, "audio.duration", duration);
+#ifdef __EMSCRIPTEN__
+  zx_audio_web_register(r);
+#endif
 }

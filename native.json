@@ -1,4 +1,5 @@
 {
   "register": "zx_audio_register",
-  "sources": ["client.c"]
+  "sources": ["client.c"],
+  "web": { "sources": ["client.c", "web.c"] }
 }

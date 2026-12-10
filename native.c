@@ -4,7 +4,7 @@
  * the platform's sound output (PulseAudio, or AAudio on Android). The output
  * stream opens on the first sound, so silent programs never touch audio.
  */
-#include "decode.h"
+#include "protocol.h"
 
 #include "services.h"
 #include "zx/json.h"
@@ -303,7 +303,8 @@ static ZxValue reply(ZxRuntime *runtime, const char *format, double value) {
  */
 static const char *sequence(Audio *audio, ZxRuntime *runtime, ZxValue parts,
                             Voice *voice) {
-  if (parts.type != ZX_ARRAY || !parts.heap->length || parts.heap->length > 256) {
+  if (parts.type != ZX_ARRAY || !parts.heap->length ||
+      parts.heap->length > AUDIO_MAX_PARTS) {
     return "request";
   }
   voice->parts = calloc(parts.heap->length, sizeof *voice->parts);
@@ -315,10 +316,10 @@ static const char *sequence(Audio *audio, ZxRuntime *runtime, ZxValue parts,
     double silence = number(field(runtime, item, "silence"), -1);
     Part *part = &voice->parts[voice->part_count];
     if (silence >= 0) {
-      if (silence > 60) {
+      if (silence > AUDIO_MAX_SILENCE) {
         return "request";
       }
-      *part = (Part){NULL, 0, (size_t)(silence * AUDIO_RATE + 0.5)};
+      *part = (Part){NULL, 0, audio_frames(silence, AUDIO_MAX_SILENCE * AUDIO_RATE)};
     } else {
       Sound *decoded = sound(audio, number(field(runtime, item, "sound"), -1));
       if (!decoded) {
@@ -326,13 +327,10 @@ static const char *sequence(Audio *audio, ZxRuntime *runtime, ZxValue parts,
       }
       double begin = number(field(runtime, item, "start"), 0);
       double length = number(field(runtime, item, "duration"), -1);
-      size_t first = begin > 0 ? (size_t)(begin * AUDIO_RATE + 0.5) : 0;
-      if (first > decoded->pcm.frames) {
-        first = decoded->pcm.frames;
-      }
+      size_t first = audio_frames(begin, decoded->pcm.frames);
       size_t frames = decoded->pcm.frames - first;
-      if (length >= 0 && (size_t)(length * AUDIO_RATE + 0.5) < frames) {
-        frames = (size_t)(length * AUDIO_RATE + 0.5);
+      if (length >= 0) {
+        frames = audio_frames(length, frames);
       }
       *part = (Part){decoded, first, frames};
       decoded->users++;
@@ -393,7 +391,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
       result = zx_utf8(runtime, text);
     } else {
       voice->id = ++audio->next_id;
-      voice->volume = (float)(volume < 0 ? 0 : volume > 4 ? 4 : volume);
+      voice->volume = (float)audio_volume(volume);
       voice->loop = loop;
       voice->next = audio->voices;
       audio->voices = voice;
@@ -421,7 +419,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     Voice **at = find(audio, number(field(runtime, request, "id"), -1));
     double volume = number(field(runtime, request, "volume"), 1);
     if (at) {
-      (*at)->volume = (float)(volume < 0 ? 0 : volume > 4 ? 4 : volume);
+      (*at)->volume = (float)audio_volume(volume);
     }
   } else if (is(op, "duration")) {
     Sound *decoded = sound(audio, number(field(runtime, request, "sound"), -1));

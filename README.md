@@ -30,7 +30,11 @@ sounds stop.
 Build requirements on Linux: `libopusfile-dev`, `libsamplerate0-dev` and
 `libpulse-dev` (Debian).
 
-The browser (Web Audio) and Android hosts are not implemented yet.
+Android uses the same decoder and mixer with AAudio output. The browser decodes
+the imported resources with Web Audio before starting the runtime, and schedules
+the validated clip ranges through its Web Audio graph. The browser opens its
+audio context on a trusted pointer or keyboard event. A play request before
+that event returns 0. Duration queries work before activation.
 
 The previous Ziran package that lived in this repository (`.zi` Opus
 encoding/decoding, resampling and an `audio` command) remains in the history
