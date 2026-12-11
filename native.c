@@ -16,6 +16,8 @@
 #include <pthread.h>
 #ifdef __ANDROID__
 #include "android_sink.h"
+#elif defined(_WIN32)
+#include "windows_sink.h"
 #else
 #include <pulse/error.h>
 #include <pulse/simple.h>
@@ -61,7 +63,7 @@ typedef struct {
   pthread_cond_t wake;
   pthread_t thread;
   int started, closing, broken;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
   Sink *stream;
 #else
   pa_simple *stream;
@@ -194,7 +196,7 @@ static void *mixer(void *state) {
     mix_block(audio, block);
     pthread_mutex_unlock(&audio->lock);
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
     if (!sink_write(audio->stream, block, sizeof block / sizeof *block)) {
       fprintf(stderr, "audio: sound output failed\n");
 #else
@@ -218,7 +220,7 @@ static int start(Audio *audio) {
   if (audio->started) {
     return !audio->broken;
   }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
   const char *problem = NULL;
   audio->started = 1;
   if (!sink_open(&audio->stream, &problem)) {
@@ -247,7 +249,7 @@ static int start(Audio *audio) {
   }
 #endif
   if (pthread_create(&audio->thread, NULL, mixer, audio)) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
     sink_close(audio->stream);
 #else
     pa_simple_free(audio->stream);
@@ -618,7 +620,7 @@ static void dispose(void *state) {
   pthread_mutex_unlock(&audio->lock);
   if (audio->stream) {
     pthread_join(audio->thread, NULL);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
     sink_close(audio->stream);
 #else
     pa_simple_drain(audio->stream, NULL);

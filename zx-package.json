@@ -21,6 +21,7 @@
       "upload.h",
       "android_sink.c",
       "android_sink.h",
+      "windows_sink.h",
       "web.c",
       "web-playback.c",
       "web-playback.h"

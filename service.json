@@ -5,6 +5,11 @@
     "sources": ["native.c", "decode.c", "stream-decode.c"],
     "packages": ["opusfile", "vorbisfile", "samplerate", "libpulse-simple", "sndfile"]
   },
+  "windows": {
+    "sources": ["native.c", "decode.c", "stream-decode.c", "windows_sink.c"],
+    "packages": ["opusfile", "vorbisfile", "samplerate", "sndfile"],
+    "libraries": ["winmm", "winpthread"]
+  },
   "android": {
     "sources": ["native.c", "decode.c", "stream-android.c", "android_sink.c"],
     "packages": ["opusfile", "vorbisfile", "samplerate"],
