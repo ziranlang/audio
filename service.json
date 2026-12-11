@@ -3,7 +3,7 @@
   "dependencies": ["files"],
   "native": {
     "sources": ["native.c", "decode.c", "stream-decode.c"],
-    "packages": ["opusfile", "vorbisfile", "samplerate", "libpulse-simple", "sndfile"]
+    "packages": ["opusfile", "ogg", "vorbisfile", "samplerate", "libpulse-simple", "sndfile"]
   },
   "windows": {
     "sources": ["native.c", "decode.c", "stream-decode.c", "windows_sink.c"],
