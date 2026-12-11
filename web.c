@@ -2,11 +2,11 @@
 #include "zx/json.h"
 #include "upload.h"
 #include "reader-native.h"
+#include "web-playback.h"
 #include "workspace.h"
 
 #include <math.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -15,10 +15,56 @@ typedef struct {
   uint32_t id;
 } StreamUpload;
 
+enum { DECODED_BUDGET = 256 * 1024 * 1024, STREAM_LIMIT = 128 * 1024 * 1024 };
+
+enum { RESOURCE_COLD = -1, RESOURCE_DECODING = -2 };
+
+enum LoadState { LOAD_PENDING, LOAD_READY, LOAD_FAILED, LOAD_CONSUMED };
+
+typedef struct WebSound {
+  struct WebSound *next;
+  uint32_t id, frames;
+  size_t encoded;
+  enum LoadState state;
+} WebSound;
+
+typedef struct PendingVoice {
+  struct PendingVoice *next;
+  double id, volume;
+  int paused, has_volume;
+  size_t length, wait_count;
+  uint32_t waits[AUDIO_MAX_PARTS];
+  uint16_t request[];
+} PendingVoice;
+
 typedef struct {
   AudioUploads uploads;
   StreamUpload streams[AUDIO_UPLOAD_SLOTS];
+  int64_t *resources;
+  size_t resource_count, embedded_count;
+  size_t late_bytes, stream_bytes, downloaded_frames;
+  WebSound *sounds;
+  WebAudioVoice *voices;
+  PendingVoice *pending;
+  double next_voice;
+  int closed;
 } WebState;
+
+static WebSound **sound_link(WebState *state, double id) {
+  WebSound **link = &state->sounds;
+  while (*link && (*link)->id != id) {
+    link = &(*link)->next;
+  }
+  return link;
+}
+
+static PendingVoice **pending_link(WebState *state, double id) {
+  PendingVoice **link = &state->pending;
+  while (*link && (*link)->id != id) {
+    link = &(*link)->next;
+  }
+  return link;
+}
 
 static void stream_drop(StreamUpload *stream) {
   if (stream) {
@@ -36,12 +82,31 @@ static StreamUpload *stream_find(WebState *state, double id) {
   return NULL;
 }
 
-static void dispose_uploads(void *data) {
-  WebState *state = data;
+static void dispose_state(WebState *state) {
+  state->closed = 1;
   for (size_t i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
     stream_drop(&state->streams[i]);
   }
   audio_upload_dispose(&state->uploads);
+  while (state->sounds) {
+    WebSound *sound = state->sounds;
+    state->sounds = sound->next;
+    free(sound);
+  }
+  while (state->pending) {
+    PendingVoice *voice = state->pending;
+    state->pending = voice->next;
+    free(voice);
+  }
+  zx_audio_web_free_voices(state->voices);
+  state->voices = NULL;
+  free(state->resources);
+  state->resources = NULL;
+  state->resource_count = 0;
+}
+
+static void dispose_uploads(void *data) {
+  dispose_state(data);
   free(data);
 }
 
@@ -74,21 +139,24 @@ static ZxValue error(ZxRuntime *runtime, const char *kind) {
   return zx_object(runtime, &key, &value, 1);
 }
 
-static int64_t sound_frames(ZxRuntime *runtime, ZxValue lengths, ZxValue uploads,
-                            double index) {
+static ZxValue result(ZxRuntime *runtime, const char *name, ZxValue value) {
+  ZxValue key = zx_utf8(runtime, name);
+  return zx_object(runtime, &key, &value, 1);
+}
+
+static WebState *web_state(ZxValue self) {
+  return zx_userdata_data(self.heap->items[0], &uploads_class);
+}
+
+static int64_t sound_frames(WebState *state, double index) {
   if (!(index >= 0 && index <= UINT32_MAX && floor(index) == index)) {
     return 0;
   }
-  ZxValue value = zx_void();
   if (index >= AUDIO_LOAD_ID_MIN) {
-    char key[16];
-    snprintf(key, sizeof key, "%u", (unsigned)index);
-    value = field(runtime, uploads, key);
-  } else if (index < lengths.heap->length) {
-    value = lengths.heap->items[(size_t)index];
+    WebSound *sound = *sound_link(state, index);
+    return sound ? sound->frames : 0;
   }
-  double length = number(value, 0);
-  return length >= -1 && length <= UINT32_MAX ? (int64_t)length : 0;
+  return index < state->resource_count ? state->resources[(size_t)index] : 0;
 }
 
 /* These are the browser sink's sample ranges, already checked in the same
@@ -109,14 +177,14 @@ static ZxValue prepare(ZxRuntime *runtime, ZxValue *sounds, size_t count,
   return zx_object(runtime, keys, values, 3);
 }
 
-static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
-                    ZxValue uploads, int sequence) {
+static ZxValue play(ZxRuntime *runtime, WebState *state, ZxValue request,
+                    int sequence) {
   ZxValue clips[AUDIO_MAX_PARTS];
   ZxValue waiting[AUDIO_MAX_PARTS];
   size_t used = 0, waiting_count = 0;
   if (!sequence) {
     double sound = number(field(runtime, request, "sound"), -1);
-    int64_t frames = sound_frames(runtime, lengths, uploads, sound);
+    int64_t frames = sound_frames(state, sound);
     if (!frames) {
       return error(runtime, "sound");
     }
@@ -143,7 +211,7 @@ static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
         frames = audio_frames(silence, AUDIO_MAX_SILENCE * AUDIO_RATE);
       } else {
         sound = number(field(runtime, part, "sound"), -1);
-        int64_t available = sound_frames(runtime, lengths, uploads, sound);
+        int64_t available = sound_frames(state, sound);
         if (!available) {
           return error(runtime, "sound");
         }
@@ -180,15 +248,12 @@ static ZxValue play(ZxRuntime *runtime, ZxValue request, ZxValue lengths,
   return zx_object(runtime, keys, values, 4);
 }
 
-static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
-                       size_t count) {
-  if (count != 3 || args[0].type != ZX_STRING || args[0].heap->length > 65536 ||
-      args[1].type != ZX_ARRAY || args[2].type != ZX_OBJECT) {
+static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
+  if (input.type != ZX_STRING || input.heap->length > 65536) {
     return error(runtime, "request");
   }
-  ZxValue request = field(runtime, zx_json_parse(runtime, args[0], 1), "value");
+  ZxValue request = field(runtime, zx_json_parse(runtime, input, 1), "value");
   ZxValue operation = field(runtime, request, "op");
-  WebState *state = zx_userdata_data(self.heap->items[0], &uploads_class);
   AudioUploads *uploads = &state->uploads;
   if (is(operation, "loadBegin")) {
     AudioUpload *upload =
@@ -236,11 +301,11 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
     return zx_object(runtime, keys, values, 2);
   }
   if (is(operation, "play") || is(operation, "sequence")) {
-    return play(runtime, request, args[1], args[2], is(operation, "sequence"));
+    return play(runtime, state, request, is(operation, "sequence"));
   }
   if (is(operation, "duration")) {
     ZxValue sound = field(runtime, request, "sound");
-    int64_t frames = sound_frames(runtime, args[1], args[2], number(sound, -1));
+    int64_t frames = sound_frames(state, number(sound, -1));
     if (frames < 0) {
       return prepare(runtime, &sound, 1, 1);
     }
@@ -263,13 +328,369 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
   return error(runtime, "request");
 }
 
+static double resource_index(ZxValue value) {
+  double id = number(value, -1);
+  return id >= 0 && id <= UINT32_MAX && floor(id) == id ? id : -1;
+}
+
+static void scan_resources(WebState *state, WebAudio host, ZxValue count_value) {
+  double count = resource_index(count_value);
+  if (count <= state->resource_count || count >= AUDIO_LOAD_ID_MIN || count < 0 ||
+      count > SIZE_MAX / sizeof *state->resources) {
+    return;
+  }
+  int64_t *resources = realloc(state->resources, (size_t)count * sizeof *resources);
+  if (!resources) {
+    zx_error("cannot allocate audio resources");
+  }
+  state->resources = resources;
+  for (size_t i = state->resource_count; i < (size_t)count; i++) {
+    double id = (double)i;
+    ZxValue mime = zx_audio_web_effect(host, "resourceMime", &id, 1);
+    resources[i] = is(mime, "audio/ogg") || is(mime, "audio/wav") ? RESOURCE_COLD : 0;
+  }
+  state->resource_count = (size_t)count;
+}
+
+static ZxValue warm(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
+  WebState *state = web_state(self);
+  if (state->closed || count != 2 || args[0].type != ZX_FUNCTION) {
+    return zx_array(r, NULL, 0);
+  }
+  scan_resources(state, (WebAudio){r, args[0]}, args[1]);
+  state->embedded_count = state->resource_count;
+  ZxValue ids = zx_array(r, NULL, 0);
+  for (size_t i = 0; i < state->embedded_count; i++) {
+    if (state->resources[i] == RESOURCE_COLD) {
+      state->resources[i] = RESOURCE_DECODING;
+      zx_set(r, ids, zx_number((double)ids.heap->length), zx_number((double)i));
+    }
+  }
+  return ids;
+}
+
+static void prepare_resource(WebState *state, WebAudio host, double id) {
+  if (id >= 0 && id < state->resource_count &&
+      state->resources[(size_t)id] == RESOURCE_COLD) {
+    state->resources[(size_t)id] = RESOURCE_DECODING;
+    zx_audio_web_effect(host, "decodeResource", &id, 1);
+  }
+}
+
+static int activate(WebState *state, WebAudio host, ZxValue plan, double id, int paused,
+                    double volume) {
+  ZxRuntime *r = host.runtime;
+  ZxValue spans = field(r, plan, "clips");
+  WebAudioClip clips[AUDIO_MAX_PARTS];
+  for (size_t i = 0; i < spans.heap->length; i++) {
+    ZxValue span = spans.heap->items[i];
+    double sound_id = field(r, span, "sound").number;
+    uint32_t first = (uint32_t)field(r, span, "first").number;
+    uint32_t frames = (uint32_t)field(r, span, "frames").number;
+    WebSound *sound =
+        sound_id >= AUDIO_LOAD_ID_MIN ? *sound_link(state, sound_id) : NULL;
+    clips[i] = (WebAudioClip){.sound = (int64_t)sound_id,
+                              .first = first,
+                              .frames = frames,
+                              .stream = sound && sound->encoded,
+                              .whole = sound && first == 0 && frames == sound->frames};
+  }
+  return zx_audio_web_play(
+      host, &state->voices, id, volume >= 0 ? volume : field(r, plan, "volume").number,
+      zx_truth(field(r, plan, "loop")), paused, clips, spans.heap->length);
+}
+
+static ZxValue prepare_voice(WebState *state, WebAudio host, ZxValue input,
+                             ZxValue plan) {
+  ZxRuntime *r = host.runtime;
+  int duration = zx_truth(field(r, plan, "duration"));
+  if (!duration && (state->next_voice == AUDIO_WEB_MAX_ID ||
+                    !zx_truth(zx_audio_web_effect(host, "device", NULL, 0)))) {
+    return error(r, "unavailable");
+  }
+  ZxValue sounds = field(r, plan, "sounds");
+  for (size_t i = 0; i < sounds.heap->length; i++) {
+    prepare_resource(state, host, sounds.heap->items[i].number);
+  }
+  if (duration) {
+    return error(r, "sound");
+  }
+  size_t length = input.heap->length;
+  PendingVoice *voice = calloc(1, sizeof *voice + length * sizeof *voice->request);
+  if (!voice) {
+    return error(r, "unavailable");
+  }
+  voice->id = ++state->next_voice;
+  voice->length = length;
+  voice->wait_count = sounds.heap->length;
+  memcpy(voice->request, input.heap->text, length * sizeof *voice->request);
+  for (size_t i = 0; i < voice->wait_count; i++) {
+    voice->waits[i] = (uint32_t)sounds.heap->items[i].number;
+  }
+  *pending_link(state, voice->id) = voice;
+  return result(r, "id", zx_number(voice->id));
+}
+
+static void flush(WebState *state, WebAudio host) {
+  ZxRuntime *r = host.runtime;
+  PendingVoice **link = &state->pending;
+  while (*link) {
+    PendingVoice *voice = *link;
+    size_t i = 0;
+    while (i < voice->wait_count && state->resources[voice->waits[i]] >= 0) {
+      i++;
+    }
+    if (i < voice->wait_count) {
+      link = &voice->next;
+      continue;
+    }
+    *link = voice->next;
+    ZxValue plan = validate(r, state, zx_string(r, voice->request, voice->length));
+    if (is(field(r, plan, "op"), "play")) {
+      activate(state, host, plan, voice->id, voice->paused,
+               voice->has_volume ? voice->volume : -1);
+    }
+    free(voice);
+  }
+}
+
+static ZxValue control(WebState *state, WebAudio host, ZxValue plan, ZxValue op) {
+  ZxRuntime *r = host.runtime;
+  double id = field(r, plan, "id").number;
+  double volume = field(r, plan, "volume").number;
+  PendingVoice **link = pending_link(state, id), *pending = *link;
+  if (is(op, "playing")) {
+    return result(r, "playing",
+                  zx_boolean(pending || zx_audio_web_playing(state->voices, id)));
+  }
+  if (is(op, "stopAll")) {
+    while (state->pending) {
+      PendingVoice *voice = state->pending;
+      state->pending = voice->next;
+      free(voice);
+    }
+  } else if (pending && is(op, "stop")) {
+    *link = pending->next;
+    free(pending);
+  } else if (pending && is(op, "volume")) {
+    pending->has_volume = 1;
+    pending->volume = volume;
+  } else if (pending) {
+    pending->paused = is(op, "pause");
+  }
+  const char *name = is(op, "stopAll")  ? "stopAll"
+                     : is(op, "stop")   ? "stop"
+                     : is(op, "volume") ? "volume"
+                     : is(op, "pause")  ? "pause"
+                                        : "resume";
+  zx_audio_web_control(host, &state->voices, name, id, volume);
+  return zx_object(r, NULL, NULL, 0);
+}
+
+static void unload(WebState *state, WebAudio host, uint32_t id) {
+  zx_audio_web_unload(host, &state->voices, id);
+  WebSound **link = sound_link(state, id), *sound = *link;
+  if (!sound) {
+    return;
+  }
+  *link = sound->next;
+  if (sound->encoded) {
+    state->stream_bytes -= sound->encoded;
+    zx_audio_web_effect(host, "dropStream", &(double){id}, 1);
+  } else if (sound->frames) {
+    state->downloaded_frames -= sound->frames;
+    zx_audio_web_effect(host, "dropBuffer", &(double){id}, 1);
+  }
+  free(sound);
+}
+
+static WebSound *new_sound(WebState *state, uint32_t id, size_t encoded) {
+  WebSound **link = sound_link(state, id);
+  if (*link) {
+    return NULL;
+  }
+  *link = calloc(1, sizeof **link);
+  if (*link) {
+    (*link)->id = id;
+    (*link)->encoded = encoded;
+  }
+  return *link;
+}
+
+static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue plan) {
+  ZxRuntime *r = host.runtime;
+  ZxValue op = field(r, plan, "op");
+  if (op.type == ZX_VOID) {
+    return plan;
+  }
+  if (is(op, "prepare")) {
+    return prepare_voice(state, host, request, plan);
+  }
+  if (is(op, "play")) {
+    if (state->next_voice == AUDIO_WEB_MAX_ID ||
+        !activate(state, host, plan, ++state->next_voice, 0, -1)) {
+      return error(r, "unavailable");
+    }
+    return result(r, "id", zx_number(state->next_voice));
+  }
+  double id = field(r, plan, "id").number;
+  if (is(op, "unload")) {
+    unload(state, host, (uint32_t)id);
+    return zx_object(r, NULL, NULL, 0);
+  }
+  if (is(op, "loadPoll")) {
+    WebSound **link = sound_link(state, id), *sound = *link;
+    if (sound && sound->state == LOAD_PENDING) {
+      return result(r, "pending", zx_boolean(1));
+    }
+    if (sound && sound->state == LOAD_READY) {
+      sound->state = LOAD_CONSUMED;
+      return result(r, "sound", zx_number(id));
+    }
+    if (sound && sound->state == LOAD_FAILED) {
+      *link = sound->next;
+      free(sound);
+    }
+    return error(r, "decode");
+  }
+  if (is(op, "decode")) {
+    WebSound *sound = new_sound(state, (uint32_t)id, 0);
+    double size = field(r, plan, "size").number;
+    if (!sound) {
+      return error(r, "decode");
+    }
+    if (!zx_truth(zx_audio_web_effect(host, "decodeUpload", (double[]){id, size}, 2))) {
+      unload(state, host, (uint32_t)id);
+      return error(r, "decode");
+    }
+    return result(r, "ok", zx_boolean(1));
+  }
+  return control(state, host, plan, op);
+}
+
+static ZxValue command(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
+  WebState *state = web_state(self);
+  if (state->closed || count != 3 || args[0].type != ZX_FUNCTION) {
+    return zx_void();
+  }
+  WebAudio host = {r, args[0]};
+  scan_resources(state, host, args[1]);
+  ZxValue plan = validate(r, state, args[2]);
+  return zx_json_stringify(r, dispatch(state, host, args[2], plan));
+}
+
+static ZxValue stage(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
+  WebState *state = web_state(self);
+  if (state->closed || count != 2 || args[0].type != ZX_FUNCTION ||
+      args[1].type != ZX_OBJECT) {
+    return zx_boolean(0);
+  }
+  double id = resource_index(field(r, args[1], "id"));
+  double size = number(field(r, args[1], "size"), 0);
+  if (id < AUDIO_LOAD_ID_MIN || size < 1 || size > STREAM_LIMIT ||
+      floor(size) != size || size > DECODED_BUDGET - state->stream_bytes ||
+      *sound_link(state, id)) {
+    return zx_boolean(0);
+  }
+  WebSound *sound = new_sound(state, (uint32_t)id, (size_t)size);
+  if (!sound) {
+    return zx_boolean(0);
+  }
+  state->stream_bytes += sound->encoded;
+  WebAudio host = {r, args[0]};
+  if (!zx_truth(zx_audio_web_effect(host, "stage", (double[]){id, size}, 2))) {
+    unload(state, host, (uint32_t)id);
+    return zx_boolean(0);
+  }
+  return zx_boolean(1);
+}
+
+static ZxValue decoded(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
+  (void)r;
+  WebState *state = web_state(self);
+  if (state->closed || count != 3) {
+    return zx_boolean(0);
+  }
+  double id = resource_index(args[0]);
+  double frames = resource_index(args[1]);
+  double channels = resource_index(args[2]);
+  if (id < 0) {
+    return zx_boolean(0);
+  }
+  if (id >= AUDIO_LOAD_ID_MIN) {
+    WebSound *sound = *sound_link(state, id);
+    if (!sound || sound->state != LOAD_PENDING || sound->encoded) {
+      return zx_boolean(0);
+    }
+    if (frames < 1 || frames > DECODED_BUDGET / 8 - state->downloaded_frames) {
+      sound->state = LOAD_FAILED;
+      return zx_boolean(0);
+    }
+    sound->frames = (uint32_t)frames;
+    state->downloaded_frames += sound->frames;
+    sound->state = LOAD_READY;
+  } else {
+    if (id >= state->resource_count ||
+        state->resources[(size_t)id] != RESOURCE_DECODING) {
+      return zx_boolean(0);
+    }
+    state->resources[(size_t)id] = 0;
+    if (frames < 1 || channels < 1) {
+      return zx_boolean(0);
+    }
+    if (id >= state->embedded_count) {
+      double bytes = frames * channels * 4;
+      if (bytes > DECODED_BUDGET - state->late_bytes) {
+        return zx_boolean(0);
+      }
+      state->late_bytes += (size_t)bytes;
+    }
+    state->resources[(size_t)id] = (int64_t)frames;
+  }
+  return zx_boolean(1);
+}
+
+static ZxValue notify(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
+  WebState *state = web_state(self);
+  if (state->closed || count < 2 || args[0].type != ZX_FUNCTION) {
+    return zx_void();
+  }
+  WebAudio host = {r, args[0]};
+  if (is(args[1], "flush")) {
+    flush(state, host);
+  } else if (is(args[1], "dispose")) {
+    dispose_state(state);
+  } else if (count == 4 && is(args[1], "stream")) {
+    double id = resource_index(args[2]);
+    WebSound *sound = *sound_link(state, id);
+    if (!sound || sound->state != LOAD_PENDING || !sound->encoded) {
+      return zx_boolean(0);
+    }
+    double frames = floor(number(args[3], 0) * AUDIO_RATE);
+    if (frames < 1 || frames > UINT32_MAX) {
+      state->stream_bytes -= sound->encoded;
+      sound->encoded = 0;
+      sound->state = LOAD_FAILED;
+      stream_drop(stream_find(state, id));
+      return zx_boolean(0);
+    }
+    sound->frames = (uint32_t)frames;
+    sound->state = LOAD_READY;
+    return zx_boolean(1);
+  } else if (count == 5 && is(args[1], "ended")) {
+    zx_audio_web_ended(host, &state->voices, number(args[2], 0), number(args[3], -1),
+                       zx_truth(args[4]));
+  }
+  return zx_void();
+}
+
 /* The browser copies each octet as a code unit without creating ZX numbers. */
 static ZxValue read_upload(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
                            size_t count) {
   if (count != 2) {
     return zx_void();
   }
-  WebState *state = zx_userdata_data(self.heap->items[0], &uploads_class);
+  WebState *state = web_state(self);
   double id = number(args[0], -1);
   double offset = number(args[1], -1);
   StreamUpload *stream = stream_find(state, id);
@@ -314,7 +735,7 @@ static ZxValue read_upload(ZxRuntime *runtime, ZxValue self, const ZxValue *args
 
 static ZxValue load_stream(ZxRuntime *r, ZxValue self, const ZxValue *args,
                            size_t count) {
-  WebState *state = zx_userdata_data(self.heap->items[0], &uploads_class);
+  WebState *state = web_state(self);
   ZxValue id = zx_void();
   StreamUpload *stream = stream_find(state, 0);
   if (count == 2 && stream && state->uploads.next != UINT32_MAX) {
@@ -349,7 +770,11 @@ void zx_audio_web_register(ZxRuntime *runtime) {
   web->uploads.next = AUDIO_LOAD_ID_MIN - 1;
   ZxValue state = zx_userdata(runtime, &uploads_class, web, zx_void());
   zx_register_native_with_captures(runtime, "audio.loadStream", load_stream, &state, 1);
+  zx_register_native_with_captures(runtime, "audio.webWarm", warm, &state, 1);
   zx_register_native_with_captures(runtime, "audio.webCommand", command, &state, 1);
+  zx_register_native_with_captures(runtime, "audio.webStage", stage, &state, 1);
+  zx_register_native_with_captures(runtime, "audio.webDecoded", decoded, &state, 1);
+  zx_register_native_with_captures(runtime, "audio.webNotify", notify, &state, 1);
   zx_register_native_with_captures(runtime, "audio.webReadUpload", read_upload, &state,
                                    1);
 }

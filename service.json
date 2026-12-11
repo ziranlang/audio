@@ -9,5 +9,6 @@
     "packages": ["opusfile", "vorbisfile", "samplerate"],
     "libraries": ["mediandk"]
   },
-  "web": "web.ts"
+  "web": "web-adapter.js",
+  "webNatives": ["audio"]
 }

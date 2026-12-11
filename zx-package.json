@@ -22,7 +22,8 @@
       "android_sink.c",
       "android_sink.h",
       "web.c",
-      "web.ts"
+      "web-playback.c",
+      "web-playback.h"
     ]
   }
 }
