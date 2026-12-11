@@ -4,7 +4,7 @@
   "description": "Mix sounds and stream WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus.",
   "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
   "dependencies": {
-    "ziran/files": "672210a315d1000b70b46ed736a19799ce9cd396"
+    "ziran/files": "c1b9bb0ec0fb0f08df5f8a24d1d707edaed485f0"
   },
   "hosts": {
     "service": "service.json",
