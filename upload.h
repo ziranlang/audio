@@ -6,6 +6,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/* Runtime resources can be appended after the service starts. */
+#define AUDIO_LOAD_ID_MIN UINT32_C(2147483648)
+
+ZxValue zx_audio_load_handle(ZxRuntime *r, ZxValue host, ZxValue id, ZxValue input);
+
 enum {
   AUDIO_UPLOAD_BYTES = 16 * 1024 * 1024,
   AUDIO_UPLOAD_SLOTS = 4,

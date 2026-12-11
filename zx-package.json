@@ -1,9 +1,11 @@
 {
   "format": 1,
   "name": "ziran/audio",
-  "description": "Play Opus, Vorbis and WAV sounds, with several voices mixed together.",
+  "description": "Mix sounds and stream WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus.",
   "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
-  "dependencies": {},
+  "dependencies": {
+    "ziran/files": "672210a315d1000b70b46ed736a19799ce9cd396"
+  },
   "hosts": {
     "service": "service.json",
     "native": "native.json",
@@ -12,6 +14,9 @@
       "native.c",
       "decode.c",
       "decode.h",
+      "stream-decode.h",
+      "stream-decode.c",
+      "stream-android.c",
       "protocol.h",
       "upload.h",
       "android_sink.c",

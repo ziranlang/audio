@@ -1,18 +1,47 @@
 #include "protocol.h"
 #include "zx/json.h"
 #include "upload.h"
+#include "reader-native.h"
+#include "workspace.h"
 
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-/* Browser file resources can be appended after the service starts. Keep
- * runtime audio uploads in their own positive integer range. */
-#define WEB_UPLOAD_FIRST UINT32_C(2147483648)
+typedef struct {
+  FilesReader *reader;
+  size_t size, offset;
+  uint32_t id;
+} StreamUpload;
+
+typedef struct {
+  AudioUploads uploads;
+  StreamUpload streams[AUDIO_UPLOAD_SLOTS];
+} WebState;
+
+static void stream_drop(StreamUpload *stream) {
+  if (stream) {
+    files_reader_dispose(stream->reader);
+    *stream = (StreamUpload){0};
+  }
+}
+
+static StreamUpload *stream_find(WebState *state, double id) {
+  for (size_t i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
+    if (state->streams[i].id == id) {
+      return &state->streams[i];
+    }
+  }
+  return NULL;
+}
 
 static void dispose_uploads(void *data) {
-  audio_upload_dispose(data);
+  WebState *state = data;
+  for (size_t i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
+    stream_drop(&state->streams[i]);
+  }
+  audio_upload_dispose(&state->uploads);
   free(data);
 }
 
@@ -51,7 +80,7 @@ static int64_t sound_frames(ZxRuntime *runtime, ZxValue lengths, ZxValue uploads
     return 0;
   }
   ZxValue value = zx_void();
-  if (index >= WEB_UPLOAD_FIRST) {
+  if (index >= AUDIO_LOAD_ID_MIN) {
     char key[16];
     snprintf(key, sizeof key, "%u", (unsigned)index);
     value = field(runtime, uploads, key);
@@ -159,7 +188,8 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
   }
   ZxValue request = field(runtime, zx_json_parse(runtime, args[0], 1), "value");
   ZxValue operation = field(runtime, request, "op");
-  AudioUploads *uploads = zx_userdata_data(self.heap->items[0], &uploads_class);
+  WebState *state = zx_userdata_data(self.heap->items[0], &uploads_class);
+  AudioUploads *uploads = &state->uploads;
   if (is(operation, "loadBegin")) {
     AudioUpload *upload =
         audio_upload_begin(uploads, number(field(runtime, request, "size"), 0));
@@ -194,11 +224,12 @@ static ZxValue command(ZxRuntime *runtime, ZxValue self, const ZxValue *args,
   }
   if (is(operation, "loadPoll") || is(operation, "unload")) {
     double id = number(field(runtime, request, "id"), 0);
-    if (!(id >= WEB_UPLOAD_FIRST && id <= uploads->next && floor(id) == id)) {
+    if (!(id >= AUDIO_LOAD_ID_MIN && id <= uploads->next && floor(id) == id)) {
       return error(runtime, "load");
     }
     if (is(operation, "unload")) {
       audio_upload_drop(audio_upload_find(uploads, id));
+      stream_drop(stream_find(state, id));
     }
     ZxValue keys[] = {zx_utf8(runtime, "op"), zx_utf8(runtime, "id")};
     ZxValue values[] = {operation, zx_number(id)};
@@ -238,9 +269,31 @@ static ZxValue read_upload(ZxRuntime *runtime, ZxValue self, const ZxValue *args
   if (count != 2) {
     return zx_void();
   }
-  AudioUploads *uploads = zx_userdata_data(self.heap->items[0], &uploads_class);
-  AudioUpload *upload = audio_upload_find(uploads, number(args[0], 0));
+  WebState *state = zx_userdata_data(self.heap->items[0], &uploads_class);
+  double id = number(args[0], -1);
   double offset = number(args[1], -1);
+  StreamUpload *stream = stream_find(state, id);
+  if (stream) {
+    unsigned char bytes[AUDIO_UPLOAD_CHUNK];
+    size_t length;
+    if (offset != stream->offset ||
+        !files_reader_read(stream->reader, stream->offset, bytes, sizeof bytes, &length,
+                           NULL, 0) ||
+        !length || length > stream->size - stream->offset) {
+      stream_drop(stream);
+      return zx_void();
+    }
+    uint16_t units[AUDIO_UPLOAD_CHUNK];
+    for (size_t i = 0; i < length; i++) {
+      units[i] = bytes[i];
+    }
+    stream->offset += length;
+    if (stream->offset == stream->size) {
+      stream_drop(stream);
+    }
+    return zx_string(runtime, units, length);
+  }
+  AudioUpload *upload = audio_upload_find(&state->uploads, id);
   if (!upload || !upload->finished || !(offset >= 0 && offset < upload->size) ||
       floor(offset) != offset) {
     return zx_void();
@@ -259,13 +312,43 @@ static ZxValue read_upload(ZxRuntime *runtime, ZxValue self, const ZxValue *args
   return zx_string(runtime, units, length);
 }
 
+static ZxValue load_stream(ZxRuntime *r, ZxValue self, const ZxValue *args,
+                           size_t count) {
+  WebState *state = zx_userdata_data(self.heap->items[0], &uploads_class);
+  ZxValue id = zx_void();
+  StreamUpload *stream = stream_find(state, 0);
+  if (count == 2 && stream && state->uploads.next != UINT32_MAX) {
+    FilesReader *reader = files_reader_from_value(args[1]);
+    size_t size;
+    if (files_reader_size(reader, &size, NULL, 0) && size) {
+      FilesReader *copy = files_reader_clone(reader, NULL, 0);
+      if (copy) {
+        *stream =
+            (StreamUpload){.reader = copy, .size = size, .id = ++state->uploads.next};
+        ZxValue keys[] = {zx_utf8(r, "id"), zx_utf8(r, "size")};
+        ZxValue values[] = {zx_number(stream->id), zx_number((double)size)};
+        ZxValue request = zx_object(r, keys, values, 2);
+        ZxValue provider = zx_value_service(r, zx_utf8(r, "audio"));
+        ZxValue accepted = zx_call(r, provider, &request, 1);
+        if (accepted.type == ZX_BOOLEAN && accepted.number) {
+          id = values[0];
+        } else {
+          stream_drop(stream);
+        }
+      }
+    }
+  }
+  return zx_audio_load_handle(r, count ? args[0] : zx_void(), id, zx_void());
+}
+
 void zx_audio_web_register(ZxRuntime *runtime) {
-  AudioUploads *uploads = calloc(1, sizeof *uploads);
-  if (!uploads) {
+  WebState *web = calloc(1, sizeof *web);
+  if (!web) {
     zx_error("cannot allocate audio uploads");
   }
-  uploads->next = WEB_UPLOAD_FIRST - 1;
-  ZxValue state = zx_userdata(runtime, &uploads_class, uploads, zx_void());
+  web->uploads.next = AUDIO_LOAD_ID_MIN - 1;
+  ZxValue state = zx_userdata(runtime, &uploads_class, web, zx_void());
+  zx_register_native_with_captures(runtime, "audio.loadStream", load_stream, &state, 1);
   zx_register_native_with_captures(runtime, "audio.webCommand", command, &state, 1);
   zx_register_native_with_captures(runtime, "audio.webReadUpload", read_upload, &state,
                                    1);

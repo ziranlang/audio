@@ -1,4 +1,5 @@
 import type { Resource } from "ziran";
+import type { FileReader } from "../files/workspace";
 import { native, service } from "ziran";
 
 /*
@@ -17,7 +18,7 @@ export interface PlayOptions {
   loop?: boolean;
 }
 
-/** A decoded downloaded sound, owned by this audio service until released. */
+/** A downloaded sound, owned by this audio service until released. */
 export interface LoadedSound {
   readonly __ziranAudioSound: number;
 }
@@ -26,10 +27,21 @@ export type Sound = Resource | LoadedSound;
 export type LoadResult =
   { state: "pending" } | { state: "ready"; sound: LoadedSound } | { state: "failed" };
 
+export interface SoundLoad {
+  poll: () => LoadResult;
+  cancel: () => void;
+}
+
 /** Decode up to 16 MiB of encoded audio. Poll until ready, then release the
     sound when finished. Cancelling also releases a completed load. */
-export function load(bytes: number[]): { poll: () => LoadResult; cancel: () => void } {
+export function load(bytes: number[]): SoundLoad {
   return loadSound(host, bytes);
+}
+
+/** Play up to 128 MiB of encoded audio from a private file. After calling,
+    the caller may close its reader independently of the sound's lifetime. */
+export function loadStream(reader: FileReader): SoundLoad {
+  return loadFileSound(host, reader);
 }
 
 /** Stop voices using this downloaded sound and free it. */
@@ -65,13 +77,10 @@ const setVoiceVolume: (transport: Transport, voice: number, volume: number) => v
   native("audio.setVolume");
 const soundDuration: (transport: Transport, sound: Sound) => number =
   native("audio.duration");
-const loadSound: (
-  transport: Transport,
-  bytes: number[]
-) => {
-  poll: () => LoadResult;
-  cancel: () => void;
-} = native("audio.load");
+const loadSound: (transport: Transport, bytes: number[]) => SoundLoad =
+  native("audio.load");
+const loadFileSound: (transport: Transport, reader: FileReader) => SoundLoad =
+  native("audio.loadStream");
 const releaseSound: (transport: Transport, sound: LoadedSound) => void =
   native("audio.release");
 

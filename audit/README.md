@@ -63,3 +63,15 @@ The bounded download follow-up at `752908620508` checked the input
 snapshot, per-poll transfer limits and upload cleanup on Linux. Chromium
 decoded and played all three verified original Practice tracks, including
 pause, resume, replacement and playback after reload.
+
+The file-stream follow-up reviewed reader ownership, sequential browser
+transfers, frame bounds and cleanup. Linux uses a verified regular-file reader.
+Android passes an owned descriptor to the media extractor. The browser receives
+bounded chunks and keeps the encoded recording in origin-private storage.
+Both native decoders produced PCM for WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus.
+Chromium produced measurable output for the same set and removed the staged
+files on release. An isolated Linux PipeWire sink captured an original Practice
+track, silence during pause, and resumed output. The Android APK linked the
+NDK media provider for arm64 and x86-64. Decoder internals, device speakers,
+and recovery of origin-private files after a browser crash remain outside this
+follow-up. The earlier voice-budget finding remains open.

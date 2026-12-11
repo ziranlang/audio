@@ -5,8 +5,10 @@
  * stream opens on the first sound, so silent programs never touch audio.
  */
 #include "protocol.h"
+#include "stream-decode.h"
 #include "upload.h"
 
+#include "reader-native.h"
 #include "services.h"
 #include "zx/json.h"
 
@@ -29,6 +31,8 @@
 typedef struct Sound {
   uint32_t resource;
   AudioPcm pcm;
+  FilesReader *reader;
+  size_t stream_frames;
   int users;
   int loaded;
   unsigned last_used;
@@ -45,6 +49,7 @@ typedef struct Voice {
   int id;
   Part *parts;
   size_t part_count, part, position;
+  AudioStream *decoder;
   float volume;
   int loop, paused;
   struct Voice *next;
@@ -73,6 +78,16 @@ static size_t pcm_bytes(const AudioPcm *pcm) {
   return pcm->frames * AUDIO_CHANNELS * sizeof *pcm->samples;
 }
 
+static size_t sound_frames(const Sound *sound) {
+  return sound->reader ? sound->stream_frames : sound->pcm.frames;
+}
+
+static void free_sound(Sound *sound) {
+  files_reader_dispose(sound->reader);
+  free(sound->pcm.samples);
+  free(sound);
+}
+
 /* Removes the voice at *AT; the caller holds the lock. */
 static void finish(Voice **at) {
   Voice *voice = *at;
@@ -82,8 +97,34 @@ static void finish(Voice **at) {
       voice->parts[i].sound->users--;
     }
   }
+  audio_stream_close(voice->decoder);
   free(voice->parts);
   free(voice);
+}
+
+static size_t mix_part(Voice *voice, const Part *part, float *to, size_t count) {
+  float decoded[BLOCK_FRAMES * AUDIO_CHANNELS];
+  size_t first = part->first + voice->position;
+  const float *from;
+  if (part->sound->reader) {
+    if (!voice->decoder) {
+      voice->decoder = audio_stream_open(part->sound->reader);
+      if (!voice->decoder || (first && !audio_stream_seek(voice->decoder, first))) {
+        return SIZE_MAX;
+      }
+    }
+    count = audio_stream_read(voice->decoder, decoded, count);
+    if (audio_stream_failed(voice->decoder)) {
+      return SIZE_MAX;
+    }
+    from = decoded;
+  } else {
+    from = part->sound->pcm.samples + first * AUDIO_CHANNELS;
+  }
+  for (size_t i = 0; i < count * AUDIO_CHANNELS; i++) {
+    to[i] += from[i] * voice->volume;
+  }
+  return count;
 }
 
 static void mix_block(Audio *audio, float *block) {
@@ -100,22 +141,30 @@ static void mix_block(Audio *audio, float *block) {
       const Part *part = &voice->parts[voice->part];
       size_t left = part->frames - voice->position;
       size_t count = left < BLOCK_FRAMES - done ? left : BLOCK_FRAMES - done;
-      if (part->sound) {
-        const float *from =
-            part->sound->pcm.samples + (part->first + voice->position) * AUDIO_CHANNELS;
-        float *to = block + done * AUDIO_CHANNELS;
-        for (size_t i = 0; i < count * AUDIO_CHANNELS; i++) {
-          to[i] += from[i] * voice->volume;
+      int eof = 0;
+      if (count && part->sound) {
+        size_t mixed = mix_part(voice, part, block + done * AUDIO_CHANNELS, count);
+        if (mixed == SIZE_MAX || (!mixed && !voice->position)) {
+          ended = 1;
+          break;
         }
+        eof = mixed < count;
+        count = mixed;
       }
       voice->position += count;
       done += count;
-      if (voice->position >= part->frames) {
+      if (eof || voice->position >= part->frames) {
         voice->position = 0;
         voice->part++;
         if (voice->part == voice->part_count) {
           voice->part = 0;
           ended = !voice->loop;
+        }
+        if (voice->decoder && !ended && part == &voice->parts[voice->part]) {
+          ended = !audio_stream_seek(voice->decoder, part->first);
+        } else {
+          audio_stream_close(voice->decoder);
+          voice->decoder = NULL;
         }
       }
     }
@@ -225,8 +274,7 @@ static void evict(Audio *audio, size_t needed) {
     Sound *sound = *oldest;
     *oldest = sound->next;
     audio->sound_bytes -= pcm_bytes(&sound->pcm);
-    free(sound->pcm.samples);
-    free(sound);
+    free_sound(sound);
   }
 }
 
@@ -290,8 +338,7 @@ static void unload(Audio *audio, double id) {
     }
     *at = decoded->next;
     audio->sound_bytes -= pcm_bytes(&decoded->pcm);
-    free(decoded->pcm.samples);
-    free(decoded);
+    free_sound(decoded);
     return;
   }
 }
@@ -390,8 +437,9 @@ static const char *sequence(Audio *audio, ZxRuntime *runtime, ZxValue parts,
       }
       double begin = number(field(runtime, item, "start"), 0);
       double length = number(field(runtime, item, "duration"), -1);
-      size_t first = audio_frames(begin, decoded->pcm.frames);
-      size_t frames = decoded->pcm.frames - first;
+      size_t total = sound_frames(decoded);
+      size_t first = audio_frames(begin, total);
+      size_t frames = total - first;
       if (length >= 0) {
         frames = audio_frames(length, frames);
       }
@@ -445,11 +493,14 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   } else if (is(op, "loadPoll")) {
     double id = number(field(runtime, request, "id"), 0);
     AudioUpload *upload = audio_upload_find(&audio->uploads, id);
-    if (!upload || !upload->finished) {
+    Sound *decoded = id >= AUDIO_LOAD_ID_MIN ? sound(audio, id) : NULL;
+    if (decoded && decoded->reader) {
+      result = reply(runtime, "{\"sound\":%.0f}", id);
+    } else if (!upload || !upload->finished) {
       result = zx_utf8(runtime, "{\"error\":\"load\"}");
     } else {
-      result = sound(audio, id) ? reply(runtime, "{\"sound\":%.0f}", id)
-                                : zx_utf8(runtime, "{\"error\":\"decode\"}");
+      result = decoded ? reply(runtime, "{\"sound\":%.0f}", id)
+                       : zx_utf8(runtime, "{\"error\":\"decode\"}");
       audio_upload_drop(upload);
     }
   } else if (is(op, "unload")) {
@@ -468,7 +519,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
       } else if (!voice->parts) {
         problem = "memory";
       } else {
-        voice->parts[0] = (Part){decoded, 0, decoded->pcm.frames};
+        voice->parts[0] = (Part){decoded, 0, sound_frames(decoded)};
         voice->part_count = 1;
         decoded->users++;
       }
@@ -522,13 +573,41 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   } else if (is(op, "duration")) {
     Sound *decoded = sound(audio, number(field(runtime, request, "sound"), -1));
     result = decoded ? reply(runtime, "{\"seconds\":%.6f}",
-                             (double)decoded->pcm.frames / AUDIO_RATE)
+                             (double)sound_frames(decoded) / AUDIO_RATE)
                      : zx_utf8(runtime, "{\"error\":\"sound\"}");
   } else {
     result = zx_utf8(runtime, "{\"error\":\"request\"}");
   }
   pthread_mutex_unlock(&audio->lock);
   return result;
+}
+
+static ZxValue load_stream(ZxRuntime *runtime, void *state, ZxValue input) {
+  (void)runtime;
+  Audio *audio = state;
+  FilesReader *reader = files_reader_clone(files_reader_from_value(input), NULL, 0);
+  AudioStream *probe = audio_stream_open(reader);
+  size_t frames = probe ? audio_frames(audio_stream_duration(probe), SIZE_MAX) : 0;
+  audio_stream_close(probe);
+  Sound *sound = frames ? calloc(1, sizeof *sound) : NULL;
+  if (!sound) {
+    files_reader_dispose(reader);
+    return zx_void();
+  }
+  sound->reader = reader;
+  sound->stream_frames = frames;
+  sound->loaded = 1;
+  pthread_mutex_lock(&audio->lock);
+  if (audio->uploads.next == UINT32_MAX) {
+    pthread_mutex_unlock(&audio->lock);
+    free_sound(sound);
+    return zx_void();
+  }
+  uint32_t id = sound->resource = ++audio->uploads.next;
+  sound->next = audio->sounds;
+  audio->sounds = sound;
+  pthread_mutex_unlock(&audio->lock);
+  return zx_number(id);
 }
 
 static void dispose(void *state) {
@@ -551,8 +630,7 @@ static void dispose(void *state) {
   }
   while (audio->sounds) {
     Sound *next = audio->sounds->next;
-    free(audio->sounds->pcm.samples);
-    free(audio->sounds);
+    free_sound(audio->sounds);
     audio->sounds = next;
   }
   pthread_mutex_destroy(&audio->lock);
@@ -568,8 +646,9 @@ void zx_audio_prepare(ZxRuntime *runtime, void *platform) {
     zx_error("cannot allocate audio state");
   }
   audio->runtime = runtime;
-  audio->uploads.next = (uint32_t)runtime->program.resource_count;
+  audio->uploads.next = AUDIO_LOAD_ID_MIN - 1;
   pthread_mutex_init(&audio->lock, NULL);
   pthread_cond_init(&audio->wake, NULL);
   zx_register_service(runtime, "audio", call, audio, dispose);
+  zx_register_value_service(runtime, "audio-stream", load_stream, audio, NULL);
 }

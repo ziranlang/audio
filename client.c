@@ -296,14 +296,13 @@ static ZxValue load_cancel(ZxRuntime *r, ZxValue self, const ZxValue *args,
   return zx_void();
 }
 
-static ZxValue load_sound(ZxRuntime *r, ZxValue self, const ZxValue *args,
-                          size_t count) {
-  (void)self;
-  ZxValue input = count == 2 ? snapshot_input(r, args[1]) : zx_void();
+ZxValue zx_audio_load_handle(ZxRuntime *r, ZxValue host, ZxValue id, ZxValue input) {
   ZxValue keys[] = {zx_utf8(r, "host"), zx_utf8(r, "id"), zx_utf8(r, "final"),
                     zx_utf8(r, "input")};
-  ZxValue values[] = {count > 0 ? args[0] : zx_void(), zx_number(0),
-                      input.type == ZX_VOID ? load_state(r, "failed") : zx_void(),
+  ZxValue values[] = {host, id,
+                      input.type == ZX_VOID && id.type != ZX_NUMBER
+                          ? load_state(r, "failed")
+                          : zx_void(),
                       input};
   ZxValue state = zx_object(r, keys, values, 4);
   ZxRoots roots = {r->roots, &state, 1};
@@ -315,6 +314,29 @@ static ZxValue load_sound(ZxRuntime *r, ZxValue self, const ZxValue *args,
   r->roots = roots.parent;
   return result;
 }
+
+static ZxValue load_sound(ZxRuntime *r, ZxValue self, const ZxValue *args,
+                          size_t count) {
+  (void)self;
+  ZxValue input = count == 2 ? snapshot_input(r, args[1]) : zx_void();
+  return zx_audio_load_handle(r, count > 0 ? args[0] : zx_void(), zx_void(), input);
+}
+
+#ifndef __EMSCRIPTEN__
+static ZxValue load_stream(ZxRuntime *r, ZxValue self, const ZxValue *args,
+                           size_t count) {
+  (void)self;
+  ZxValue id = zx_void();
+  if (count == 2) {
+    ZxValue service = zx_value_service(r, zx_utf8(r, "audio-stream"));
+    id = zx_call(r, service, args + 1, 1);
+    if (id.type != ZX_NUMBER || id.number < AUDIO_LOAD_ID_MIN) {
+      id = zx_void();
+    }
+  }
+  return zx_audio_load_handle(r, count > 0 ? args[0] : zx_void(), id, zx_void());
+}
+#endif
 
 static ZxValue release_sound(ZxRuntime *r, ZxValue self, const ZxValue *args,
                              size_t count) {
@@ -345,5 +367,7 @@ void zx_audio_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "audio.release", release_sound);
 #ifdef __EMSCRIPTEN__
   zx_audio_web_register(r);
+#else
+  zx_register_native(r, "audio.loadStream", load_stream);
 #endif
 }

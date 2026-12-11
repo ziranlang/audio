@@ -1,12 +1,13 @@
 {
   "prepare": "zx_audio_prepare",
   "native": {
-    "sources": ["native.c", "decode.c"],
-    "packages": ["opusfile", "vorbisfile", "samplerate", "libpulse-simple"]
+    "sources": ["native.c", "decode.c", "stream-decode.c"],
+    "packages": ["opusfile", "vorbisfile", "samplerate", "libpulse-simple", "sndfile"]
   },
   "android": {
-    "sources": ["native.c", "decode.c", "android_sink.c"],
-    "packages": ["opusfile", "vorbisfile", "samplerate"]
+    "sources": ["native.c", "decode.c", "stream-android.c", "android_sink.c"],
+    "packages": ["opusfile", "vorbisfile", "samplerate"],
+    "libraries": ["mediandk"]
   },
   "web": "web.ts"
 }

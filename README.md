@@ -27,6 +27,14 @@ up to 16 MiB of encoded bytes, with at most four uploads in progress. Downloaded
 sounds remain allocated until released and share the 256 MiB decoded cache
 limit. Invalid input, decoding failure or exhausted capacity returns `failed`.
 
+Use `loadStream(reader)` with a private Files workspace reader for longer
+recordings. It accepts WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus files up to
+128 MiB. The service keeps its own reader, so callers may close theirs as soon
+as `loadStream` returns. Linux and Android decode into bounded mixer blocks.
+The browser stages the file in origin-private storage in chunks and plays it
+through a media element connected to the same Web Audio mixer. Browser
+playback needs origin-private storage and support for the file's codec.
+
 The Ziran compiler stores imported sounds as `audio/ogg` or `audio/wav`
 resources. On Linux the `audio` service decodes each sound once (Ogg Opus with
 opusfile; mono and stereo Ogg Vorbis with libvorbisfile; 8/16/24/32-bit PCM or
@@ -38,7 +46,7 @@ silent programs never connect to the sound server. When the program ends, its
 sounds stop.
 
 Build requirements on Linux: `libopusfile-dev`, `libvorbis-dev`,
-`libsamplerate0-dev` and `libpulse-dev` (Debian).
+`libsamplerate0-dev`, `libpulse-dev` and `libsndfile1-dev` (Debian).
 
 Android uses the same decoder and mixer with AAudio output. The browser decodes
 the imported resources with Web Audio before starting the runtime, and schedules

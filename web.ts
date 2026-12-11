@@ -54,6 +54,8 @@ interface Voice {
   started: number;
   offset: number;
   paused: boolean;
+  streamed: boolean;
+  media?: { element: HTMLAudioElement; first: number; close: () => void };
 }
 
 interface PendingVoice {
@@ -63,15 +65,18 @@ interface PendingVoice {
 
 const rate = 48000;
 const decodedBudget = 256 * 1024 * 1024;
+const streamLimit = 128 * 1024 * 1024;
 
 export async function prepare(host: Host, resources: Resource[]) {
   const sounds = new Map<number, AudioBuffer>();
+  const streams = new Map<number, { size: number; url?: string; close?: () => void }>();
   const lengths: number[] = [];
   const uploadLengths: Record<number, number> = {};
   const preparing = new Map<number, Promise<void>>();
   const pending = new Map<number, PendingVoice>();
   const embeddedCount = resources.length;
   let decodedLateBytes = 0;
+  let encodedStreamBytes = 0;
   let decoder: OfflineAudioContext | undefined;
   let context: AudioContext | undefined;
   let next = 0;
@@ -154,18 +159,141 @@ export async function prepare(host: Host, resources: Resource[]) {
   addEventListener("keydown", unlock, options);
   addEventListener("click", unlock, options);
 
+  function dropStream(id: number) {
+    const stream = streams.get(id);
+    if (stream !== undefined) {
+      streams.delete(id);
+      encodedStreamBytes -= stream.size;
+      stream.close?.();
+      delete uploadLengths[id];
+    }
+  }
+
   function unload(id: number) {
     loads.delete(id);
-    if (!downloaded.delete(id)) {
-      return;
-    }
     for (const voice of voices.values()) {
       if (voice.settings.clips.some((clip) => clip.sound === id)) {
         release(voice);
       }
     }
-    sounds.delete(id);
-    delete uploadLengths[id];
+    dropStream(id);
+    if (downloaded.delete(id)) {
+      sounds.delete(id);
+      delete uploadLengths[id];
+    }
+  }
+
+  function resetMedia(element: HTMLAudioElement) {
+    element.pause();
+    element.removeAttribute("src");
+    element.load();
+  }
+
+  async function stageStream(
+    id: number,
+    stream: NonNullable<ReturnType<typeof streams.get>>
+  ) {
+    let directory: FileSystemDirectoryHandle | undefined;
+    let name: string | undefined;
+    let writer: FileSystemWritableFileStream | undefined;
+    let url: string | undefined;
+    let probe: HTMLAudioElement | undefined;
+    const active = () => !closed && streams.get(id) === stream;
+    const cancel = new AbortController();
+    const cleanup = () => {
+      cancel.abort();
+      if (writer !== undefined) {
+        void writer.abort().catch(() => {});
+      }
+      if (url !== undefined) {
+        URL.revokeObjectURL(url);
+      }
+      if (directory !== undefined && name !== undefined) {
+        void directory.removeEntry(name).catch(() => {});
+      }
+    };
+    stream.close = cleanup;
+    try {
+      const root = await navigator.storage.getDirectory();
+      if (!active()) {
+        return;
+      }
+      directory = await root.getDirectoryHandle("ziran-audio", { create: true });
+      name = crypto.randomUUID();
+      const handle = await directory.getFileHandle(name, { create: true });
+      writer = await handle.createWritable();
+      const read = host.native("audio.webReadUpload");
+      for (let offset = 0; offset < stream.size;) {
+        if (!active()) {
+          return;
+        }
+        const chunk = read(id, offset);
+        if (!chunk || chunk.length > stream.size - offset) {
+          throw Error("audio file changed while opening");
+        }
+        const bytes = new Uint8Array(chunk.length);
+        for (let i = 0; i < bytes.length; i++) {
+          bytes[i] = chunk.charCodeAt(i);
+        }
+        await writer.write(bytes);
+        offset += bytes.length;
+      }
+      await writer.close();
+      writer = undefined;
+      const file = await handle.getFile();
+      if (!active()) {
+        return;
+      }
+      if (file.size !== stream.size) {
+        throw Error("incomplete audio file");
+      }
+      url = URL.createObjectURL(file);
+      probe = new Audio();
+      const media = probe;
+      media.preload = "metadata";
+      const seconds = await new Promise<number>((resolve, reject) => {
+        const options = { once: true, signal: cancel.signal };
+        media.addEventListener(
+          "loadedmetadata",
+          () => resolve(media.duration),
+          options
+        );
+        media.addEventListener(
+          "error",
+          () => reject(Error("unsupported audio")),
+          options
+        );
+        cancel.signal.addEventListener("abort", () => reject(Error("cancelled")), {
+          once: true
+        });
+        media.src = url!;
+      });
+      const frames = Math.floor(seconds * rate);
+      if (
+        !active() ||
+        !Number.isSafeInteger(frames) ||
+        frames < 1 ||
+        frames > 0xffffffff
+      ) {
+        throw Error("invalid audio duration");
+      }
+      stream.url = url;
+      uploadLengths[id] = frames;
+      loads.set(id, "ready");
+    } catch {
+      if (active()) {
+        validate(JSON.stringify({ op: "unload", id }));
+        dropStream(id);
+        loads.set(id, "failed");
+      }
+    } finally {
+      if (probe !== undefined) {
+        resetMedia(probe);
+      }
+      if (stream.url === undefined) {
+        cleanup();
+      }
+    }
   }
 
   function decode(id: number, size: number) {
@@ -203,6 +331,8 @@ export async function prepare(host: Host, resources: Resource[]) {
   }
 
   function clearSources(voice: Voice) {
+    voice.media?.close();
+    voice.media = undefined;
     for (const node of voice.sources) {
       node.onended = null;
       node.stop();
@@ -255,7 +385,94 @@ export async function prepare(host: Host, resources: Resource[]) {
     timer.stop(time + voice.duration - offset);
   }
 
+  function streamClip(voice: Voice) {
+    const output = voice.mixer.context as AudioContext;
+    let position = 0;
+    for (const clip of voice.settings.clips) {
+      const length = clip.frames / rate;
+      const end = position + length;
+      if (end - voice.offset < 0.5 / rate) {
+        position = end;
+        continue;
+      }
+      const skip = Math.max(voice.offset - position, 0);
+      const advance = () => {
+        clearSources(voice);
+        voice.offset = end;
+        if (voice.duration - end < 0.5 / rate) {
+          if (!voice.settings.loop) {
+            release(voice);
+            return;
+          }
+          voice.offset = 0;
+        }
+        streamClip(voice);
+      };
+      voice.started = output.currentTime;
+      const from = clip.first / rate + skip;
+      const stream = streams.get(clip.sound);
+      if (stream?.url !== undefined) {
+        const element = new Audio(stream.url);
+        const node = output.createMediaElementSource(element);
+        node.connect(voice.mixer);
+        const finish = (clip.first + clip.frames) / rate;
+        const wholeTrack =
+          clip.first === 0 && clip.frames === uploadLengths[clip.sound];
+        const loop =
+          voice.settings.loop && voice.settings.clips.length === 1 && wholeTrack;
+        element.loop = loop;
+        element.onended = advance;
+        element.onerror = () => release(voice);
+        element.currentTime = from;
+        const timer = wholeTrack
+          ? undefined
+          : setInterval(() => {
+              if (element.currentTime >= finish) {
+                advance();
+              }
+            }, 20);
+        const media = {
+          element,
+          first: from,
+          close() {
+            clearInterval(timer);
+            element.onended = null;
+            element.onerror = null;
+            resetMedia(element);
+            node.disconnect();
+          }
+        };
+        voice.media = media;
+        void element.play().catch(() => {
+          if (voice.media === media) {
+            release(voice);
+          }
+        });
+      } else {
+        const buffer = sounds.get(clip.sound);
+        if (buffer !== undefined) {
+          const node = output.createBufferSource();
+          node.buffer = buffer;
+          source(voice, node, advance);
+          node.start(voice.started, from, length - skip);
+        } else {
+          const timer = output.createConstantSource();
+          timer.offset.value = 0;
+          source(voice, timer, advance);
+          timer.start(voice.started);
+          timer.stop(voice.started + length - skip);
+        }
+      }
+      return;
+    }
+    release(voice);
+  }
+
   function start(voice: Voice) {
+    if (voice.streamed) {
+      streamClip(voice);
+      return;
+    }
     const output = voice.mixer.context as AudioContext;
     voice.started = output.currentTime + 0.005;
     const { clips, loop } = voice.settings;
@@ -310,7 +527,8 @@ export async function prepare(host: Host, resources: Resource[]) {
       duration: settings.clips.reduce((frames, clip) => frames + clip.frames, 0) / rate,
       started: 0,
       offset: 0,
-      paused
+      paused,
+      streamed: settings.clips.some((clip) => streams.has(clip.sound))
     };
     voices.set(voice.id, voice);
     try {
@@ -355,7 +573,17 @@ export async function prepare(host: Host, resources: Resource[]) {
           waiting.paused = true;
         }
         if (voice !== undefined && !voice.paused) {
-          voice.offset += Math.max(voice.mixer.context.currentTime - voice.started, 0);
+          const media = voice.media;
+          if (media !== undefined && media.element.loop) {
+            voice.offset = media.element.currentTime;
+          } else {
+            voice.offset += Math.max(
+              media !== undefined
+                ? media.element.currentTime - media.first
+                : voice.mixer.context.currentTime - voice.started,
+              0
+            );
+          }
           if (voice.settings.loop) {
             voice.offset %= voice.duration;
           } else if (voice.offset >= voice.duration) {
@@ -372,7 +600,11 @@ export async function prepare(host: Host, resources: Resource[]) {
         }
         if (voice !== undefined && voice.paused) {
           voice.paused = false;
-          start(voice);
+          try {
+            start(voice);
+          } catch {
+            release(voice);
+          }
         }
         break;
     }
@@ -414,6 +646,32 @@ export async function prepare(host: Host, resources: Resource[]) {
   }
 
   return {
+    callValue(request: unknown): boolean {
+      if (closed || request === null || typeof request !== "object") {
+        return false;
+      }
+      const { id, size } = request as { id: number; size: number };
+      if (
+        !Number.isInteger(id) ||
+        id < 0x80000000 ||
+        id > 0xffffffff ||
+        !Number.isInteger(size) ||
+        size < 1 ||
+        size > streamLimit ||
+        encodedStreamBytes + size > decodedBudget ||
+        loads.has(id) ||
+        streams.has(id) ||
+        typeof navigator.storage?.getDirectory !== "function"
+      ) {
+        return false;
+      }
+      const stream = { size };
+      streams.set(id, stream);
+      encodedStreamBytes += size;
+      loads.set(id, "pending");
+      void stageStream(id, stream);
+      return true;
+    },
     call(request: string): string | undefined {
       if (closed) {
         return undefined;
@@ -463,6 +721,9 @@ export async function prepare(host: Host, resources: Resource[]) {
       pending.clear();
       loads.clear();
       downloaded.clear();
+      for (const id of streams.keys()) {
+        dropStream(id);
+      }
       if (context !== undefined) {
         void context.close();
         context = undefined;
