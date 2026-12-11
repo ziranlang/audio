@@ -1,5 +1,6 @@
 {
   "prepare": "zx_audio_prepare",
+  "dependencies": ["files"],
   "native": {
     "sources": ["native.c", "decode.c", "stream-decode.c"],
     "packages": ["opusfile", "vorbisfile", "samplerate", "libpulse-simple", "sndfile"]
