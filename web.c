@@ -30,8 +30,8 @@ typedef struct WebSound {
 
 typedef struct PendingVoice {
   struct PendingVoice *next;
-  double id, volume;
-  int paused, has_volume;
+  double id, volume, offset, rate;
+  int paused, has_volume, loop;
   size_t length, wait_count;
   uint32_t waits[AUDIO_MAX_PARTS];
   uint16_t request[];
@@ -300,8 +300,24 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
     ZxValue values[] = {operation, zx_number(id)};
     return zx_object(runtime, keys, values, 2);
   }
+  if (is(operation, "queue")) {
+    ZxValue q = play(runtime, state, request, 1);
+    if (is(field(runtime, q, "op"), "play")) {
+      zx_set(runtime, q, zx_utf8(runtime, "op"), operation);
+      zx_set(runtime, q, zx_utf8(runtime, "id"), field(runtime, request, "id"));
+    } else if (is(field(runtime, q, "op"), "prepare")) {
+      return error(runtime, "pending");
+    }
+    return q;
+  }
   if (is(operation, "play") || is(operation, "sequence")) {
-    return play(runtime, state, request, is(operation, "sequence"));
+    ZxValue p =
+        play(runtime, state, request,
+             is(operation, "sequence") || zx_truth(field(runtime, request, "queue")));
+    if (is(field(runtime, p, "op"), "play")) {
+      zx_set(runtime, p, zx_utf8(runtime, "config"), input);
+    }
+    return p;
   }
   if (is(operation, "duration")) {
     ZxValue sound = field(runtime, request, "sound");
@@ -315,6 +331,16 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
     ZxValue key = zx_utf8(runtime, "seconds");
     ZxValue value = zx_number((double)frames / AUDIO_RATE);
     return zx_object(runtime, &key, &value, 1);
+  }
+  static const char *const extra[] = {
+      "voiceState", "pauseAll",      "activeCount",   "seek",          "tell",
+      "listener",   "listenerState", "distanceModel", "effectDefine",  "effectRemove",
+      "effectInfo", "effectList",    "effectSupport", "devices",       "recordStart",
+      "recordStop", "recordState",   "recordData",    "recordConsume", NULL};
+  for (int i = 0; extra[i]; i++) {
+    if (is(operation, extra[i])) {
+      return request;
+    }
   }
   if (is(operation, "stop") || is(operation, "pause") || is(operation, "resume") ||
       is(operation, "playing") || is(operation, "volume") || is(operation, "stopAll")) {
@@ -395,9 +421,26 @@ static int activate(WebState *state, WebAudio host, ZxValue plan, double id, int
                               .stream = sound && sound->encoded,
                               .whole = sound && first == 0 && frames == sound->frames};
   }
-  return zx_audio_web_play(
-      host, &state->voices, id, volume >= 0 ? volume : field(r, plan, "volume").number,
-      zx_truth(field(r, plan, "loop")), paused, clips, spans.heap->length);
+  if (is(field(r, plan, "op"), "queue")) {
+    return zx_audio_web_append(host, &state->voices, id, clips, spans.heap->length);
+  }
+  if (!zx_audio_web_play(host, &state->voices, id,
+                         volume >= 0 ? volume : field(r, plan, "volume").number,
+                         zx_truth(field(r, plan, "loop")), 1, clips,
+                         spans.heap->length)) {
+    return 0;
+  }
+  ZxValue config = field(r, plan, "config");
+  if (config.type == ZX_STRING) {
+    ZxValue rate =
+        zx_call(r, host.callback,
+                (ZxValue[]){zx_utf8(r, "configure"), zx_number(id), config}, 3);
+    zx_audio_web_adjust(host, &state->voices, id, 0, number(rate, 1), -1);
+  }
+  if (!paused) {
+    zx_audio_web_control(host, &state->voices, "resume", id, 0);
+  }
+  return paused || zx_audio_web_playing(state->voices, id);
 }
 
 static ZxValue prepare_voice(WebState *state, WebAudio host, ZxValue input,
@@ -420,6 +463,7 @@ static ZxValue prepare_voice(WebState *state, WebAudio host, ZxValue input,
   if (!voice) {
     return error(r, "unavailable");
   }
+  voice->loop = -1;
   voice->id = ++state->next_voice;
   voice->length = length;
   voice->wait_count = sounds.heap->length;
@@ -447,8 +491,14 @@ static void flush(WebState *state, WebAudio host) {
     *link = voice->next;
     ZxValue plan = validate(r, state, zx_string(r, voice->request, voice->length));
     if (is(field(r, plan, "op"), "play")) {
-      activate(state, host, plan, voice->id, voice->paused,
-               voice->has_volume ? voice->volume : -1);
+      if (activate(state, host, plan, voice->id, 1,
+                   voice->has_volume ? voice->volume : -1)) {
+        zx_audio_web_adjust(host, &state->voices, voice->id, voice->offset, voice->rate,
+                            voice->loop);
+        if (!voice->paused) {
+          zx_audio_web_control(host, &state->voices, "resume", voice->id, 0);
+        }
+      }
     }
     free(voice);
   }
@@ -461,7 +511,8 @@ static ZxValue control(WebState *state, WebAudio host, ZxValue plan, ZxValue op)
   PendingVoice **link = pending_link(state, id), *pending = *link;
   if (is(op, "playing")) {
     return result(r, "playing",
-                  zx_boolean(pending || zx_audio_web_playing(state->voices, id)));
+                  zx_boolean(pending ? !pending->paused
+                                     : zx_audio_web_playing(state->voices, id)));
   }
   if (is(op, "stopAll")) {
     while (state->pending) {
@@ -533,7 +584,77 @@ static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue
     }
     return result(r, "id", zx_number(state->next_voice));
   }
-  double id = field(r, plan, "id").number;
+  double id = number(field(r, plan, "id"), 0);
+  if (is(op, "activeCount") || is(op, "pauseAll")) {
+    size_t n = zx_audio_web_active(state->voices, NULL, 0);
+    for (PendingVoice *p = state->pending; p; p = p->next) {
+      n += !p->paused;
+    }
+    if (is(op, "activeCount")) {
+      return result(r, "count", zx_number(n));
+    }
+    double *active = calloc(n + 1, sizeof *active);
+    ZxValue *ids = calloc(n + 1, sizeof *ids);
+    if (!active || !ids) {
+      free(active);
+      free(ids);
+      return error(r, "memory");
+    }
+    size_t used = zx_audio_web_active(state->voices, active, n);
+    for (size_t i = 0; i < used; i++) {
+      zx_audio_web_control(host, &state->voices, "pause", active[i], 0);
+    }
+    for (PendingVoice *p = state->pending; p; p = p->next) {
+      if (!p->paused) {
+        p->paused = 1;
+        active[used++] = p->id;
+      }
+    }
+    for (size_t i = 0; i < used; i++) {
+      ids[i] = zx_number(active[i]);
+    }
+    ZxValue all = zx_array(r, ids, used);
+    free(active);
+    free(ids);
+    return result(r, "ids", all);
+  }
+  if (is(op, "queue")) {
+    int n = activate(state, host, plan, id, 0, -1);
+    return n ? result(r, "queued", zx_number(n)) : error(r, "voice");
+  }
+  if (is(op, "tell") || is(op, "seek") || is(op, "voiceState")) {
+    PendingVoice *p = *pending_link(state, id);
+    if (is(op, "tell")) {
+      double t = p ? p->offset : zx_audio_web_tell(host, state->voices, id);
+      return t >= 0 ? result(r, "frames", zx_number(round(t * AUDIO_RATE)))
+                    : error(r, "voice");
+    }
+    ZxValue looping = field(r, plan, "loop");
+    int loop = looping.type == ZX_BOOLEAN ? zx_truth(looping) : -1;
+    double seconds = -1, rate = 0;
+    if (is(op, "seek")) {
+      seconds = fmax(0, number(field(r, plan, "seconds"), 0));
+    } else {
+      rate = number(
+          zx_call(r, host.callback,
+                  (ZxValue[]){zx_utf8(r, "configure"), zx_number(id), request}, 3),
+          0);
+    }
+    if (p) {
+      if (loop >= 0) {
+        p->loop = loop;
+      }
+      if (seconds >= 0) {
+        p->offset = seconds;
+      }
+      if (rate > 0) {
+        p->rate = rate;
+      }
+    } else if (!zx_audio_web_adjust(host, &state->voices, id, seconds, rate, loop)) {
+      return error(r, "voice");
+    }
+    return zx_object(r, NULL, NULL, 0);
+  }
   if (is(op, "unload")) {
     unload(state, host, (uint32_t)id);
     return zx_object(r, NULL, NULL, 0);
@@ -565,7 +686,13 @@ static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue
     }
     return result(r, "ok", zx_boolean(1));
   }
-  return control(state, host, plan, op);
+  if (is(op, "stop") || is(op, "stopAll") || is(op, "pause") || is(op, "resume") ||
+      is(op, "volume") || is(op, "playing")) {
+    return control(state, host, plan, op);
+  }
+  ZxValue data =
+      zx_call(r, host.callback, (ZxValue[]){zx_utf8(r, "mixer"), request}, 2);
+  return data.type == ZX_STRING ? zx_json_parse(r, data, 0) : error(r, "unavailable");
 }
 
 static ZxValue command(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {

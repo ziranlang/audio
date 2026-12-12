@@ -24,6 +24,11 @@ int zx_audio_web_play(WebAudio, WebAudioVoice **, double, double volume, int loo
                       int paused, const WebAudioClip *, size_t count);
 void zx_audio_web_control(WebAudio, WebAudioVoice **, const char *, double, double);
 int zx_audio_web_playing(WebAudioVoice *, double);
+double zx_audio_web_tell(WebAudio, WebAudioVoice *, double);
+int zx_audio_web_adjust(WebAudio, WebAudioVoice **, double, double, double, int);
+size_t zx_audio_web_active(WebAudioVoice *, double *, size_t);
+int zx_audio_web_append(WebAudio, WebAudioVoice **, double, const WebAudioClip *,
+                        size_t);
 void zx_audio_web_ended(WebAudio, WebAudioVoice **, double, double, int failed);
 void zx_audio_web_unload(WebAudio, WebAudioVoice **, uint32_t);
 void zx_audio_web_free_voices(WebAudioVoice *);

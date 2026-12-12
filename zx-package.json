@@ -4,7 +4,7 @@
   "description": "Mix sounds and stream WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus.",
   "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
   "dependencies": {
-    "ziran/files": "c1b9bb0ec0fb0f08df5f8a24d1d707edaed485f0"
+    "ziran/files": "bbd41d80e7a515b2463c15860e89d2ad268708e9"
   },
   "hosts": {
     "service": "service.json",
@@ -12,6 +12,7 @@
     "link_service": true,
     "include": [
       "native.c",
+      "mix.h",
       "decode.c",
       "decode.h",
       "stream-decode.h",

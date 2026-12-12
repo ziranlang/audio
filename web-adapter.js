@@ -164,6 +164,492 @@ export function prepare(host, resources) {
     }
   }
 
+  const buses = new Map();
+  const listener = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    fx: 0,
+    fy: 0,
+    fz: -1,
+    ux: 0,
+    uy: 1,
+    uz: 0,
+    model: "inverseclamped",
+    doppler: 1
+  };
+  let capture;
+  const deviceNames = [];
+  const db = (gain) => 20 * Math.log10(Math.max(0.0001, gain));
+  const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
+  function disconnect(nodes) {
+    for (const node of nodes) {
+      if (node instanceof OscillatorNode) {
+        node.stop();
+      }
+      node.disconnect();
+    }
+    nodes.length = 0;
+  }
+  function filter(type, frequency, gain = 1, width = 1) {
+    const node = context.createBiquadFilter();
+    node.type = type;
+    node.frequency.value = clamp(frequency, 1, context.sampleRate / 2);
+    node.gain.value = db(gain);
+    node.Q.value = width;
+    return node;
+  }
+  function buildBus(bus) {
+    const p = bus.params;
+    const input = context.createGain(),
+      output = context.createGain();
+    const nodes = (bus.nodes = [input, output]);
+    bus.input = input;
+    output.gain.value = p.volume ?? 1;
+    output.connect(context.destination);
+    let last = input;
+    function add(node) {
+      last.connect(node);
+      last = node;
+      nodes.push(node);
+      return node;
+    }
+    function oscillator(param, depth, hz) {
+      const osc = context.createOscillator(),
+        gain = context.createGain();
+      osc.type = p.waveform ?? "sine";
+      osc.frequency.value = hz;
+      gain.gain.value = depth;
+      osc.connect(gain);
+      gain.connect(param);
+      osc.start();
+      nodes.push(osc, gain);
+    }
+    switch (bus.type) {
+      case "echo":
+      case "chorus":
+      case "flanger": {
+        const echo = bus.type === "echo",
+          delay = add(context.createDelay(2));
+        const base = p.delay ?? (echo ? 0.1 : bus.type === "chorus" ? 0.016 : 0.002);
+        delay.delayTime.value = base;
+        if (!echo) {
+          oscillator(delay.delayTime, base * (p.depth ?? 0.5), p.rate ?? 1);
+        }
+        const feedback = context.createGain();
+        feedback.gain.value = clamp(p.feedback ?? 0.3, -0.99, 0.99);
+        const damping = filter("lowpass", 20000 * (1 - (p.damping ?? 0.3)));
+        delay.connect(damping);
+        damping.connect(feedback);
+        feedback.connect(delay);
+        nodes.push(feedback, damping);
+        break;
+      }
+      case "ringmodulator": {
+        const modulator = add(context.createGain());
+        modulator.gain.value = 0;
+        oscillator(modulator.gain, 1, p.frequency ?? 440);
+        add(filter("highpass", p.highcut ?? 800));
+        break;
+      }
+      case "compressor":
+        if (p.enable !== false) {
+          add(context.createDynamicsCompressor());
+        }
+        break;
+      case "equalizer":
+        add(filter("lowshelf", p.lowcut ?? 200, p.lowgain));
+        add(
+          filter("peaking", p.lowmidfrequency ?? 500, p.lowmidgain, p.lowmidbandwidth)
+        );
+        add(
+          filter(
+            "peaking",
+            p.highmidfrequency ?? 3000,
+            p.highmidgain,
+            p.highmidbandwidth
+          )
+        );
+        add(filter("highshelf", p.highcut ?? 6000, p.highgain));
+        break;
+      case "distortion": {
+        const curve = new Float32Array(2049),
+          drive = 1 + 80 * (p.edge ?? 0.2);
+        for (let i = 0; i < curve.length; i++) {
+          curve[i] = Math.tanh(drive * (i / 1024 - 1)) * (p.gain ?? 0.5);
+        }
+        const node = add(context.createWaveShaper());
+        node.curve = curve;
+        node.oversample = "2x";
+        add(filter("lowpass", p.lowcut ?? 8000));
+        break;
+      }
+      case "reverb": {
+        const length = Math.ceil(
+          context.sampleRate * clamp(p.decaytime ?? 1.49, 0.1, 20)
+        );
+        const impulse = context.createBuffer(2, length, context.sampleRate);
+        for (let i = 0; i < 2; i++) {
+          const data = impulse.getChannelData(i);
+          let seed = 147 + i;
+          for (let k = 0; k < length; k++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+            data[k] = (seed / 2147483648) * Math.exp((-6.91 * k) / length);
+          }
+        }
+        add(context.createConvolver()).buffer = impulse;
+        add(filter("highshelf", 5000, p.highgain ?? 0.89));
+        output.gain.value *= p.gain ?? 0.32;
+        break;
+      }
+    }
+    last.connect(output);
+  }
+  function route(graph) {
+    const p = graph.settings;
+    graph.gain.disconnect();
+    disconnect(graph.route);
+    let node = graph.gain;
+    const add = (next) => {
+      node.connect(next);
+      graph.route.push(next);
+      node = next;
+      return next;
+    };
+    let pitch = p.rate ?? 1;
+    if (p.mono !== 0 && p.x !== undefined) {
+      const pos = [p.x, p.y ?? 0, p.z ?? 0];
+      const displacement = pos.map((v, i) => v - (p.relative ? 0 : listener["xyz"[i]]));
+      const distance = Math.hypot(...displacement);
+      const pan = add(context.createPanner());
+      pan.panningModel = "equalpower";
+      pan.setPosition(...pos.map((v, i) => v + (p.relative ? listener["xyz"[i]] : 0)));
+      pan.setOrientation(p.dx ?? 0, p.dy ?? 0, p.dz ?? 0);
+      pan.coneInnerAngle = p.coneInner ?? 360;
+      pan.coneOuterAngle = p.coneOuter ?? 360;
+      pan.coneOuterGain = clamp(p.coneOuterGain ?? 0, 0, 1);
+      pan.rolloffFactor = 0;
+      const ref = Math.max(0.00001, p.refDist ?? 1),
+        max = Math.max(ref + 0.00001, p.maxDist ?? 1e9);
+      const d = listener.model.endsWith("clamped")
+        ? clamp(distance, ref, max)
+        : distance;
+      const rolloff = p.rolloff ?? 1;
+      let attenuation = 1;
+      if (listener.model.startsWith("linear")) {
+        attenuation = 1 - (rolloff * (d - ref)) / (max - ref);
+      }
+      if (listener.model.startsWith("inverse")) {
+        attenuation = ref / Math.max(0.00001, ref + rolloff * (d - ref));
+      }
+      if (listener.model.startsWith("exponent")) {
+        attenuation = Math.pow(Math.max(0.00001, d) / ref, -rolloff);
+      }
+      add(context.createGain()).gain.value = clamp(
+        attenuation,
+        p.minVolume ?? 0,
+        p.maxVolume ?? 1
+      );
+      if (p.air > 0) {
+        add(filter("highshelf", 5000, Math.exp(-0.005 * p.air * distance)));
+      }
+      if (distance > 0 && listener.doppler > 0) {
+        const radial = (object) =>
+          displacement.reduce(
+            (v, x, i) => v + ((object["v" + "xyz"[i]] ?? 0) * x) / distance,
+            0
+          );
+        const speed = 343.3 / listener.doppler;
+        pitch *= clamp(
+          (speed + radial(listener)) / Math.max(0.01, speed + radial(p)),
+          0.125,
+          8
+        );
+      }
+    }
+    graph.rate = clamp(pitch, 0.001, 1024);
+    for (const source of graph.sources) {
+      if (source.playbackRate) {
+        source.playbackRate.value = graph.rate;
+      }
+    }
+    if (graph.media) {
+      graph.media.element.playbackRate = graph.rate;
+    }
+    const applyFilter = (kind, high, low) => {
+      if (!kind || kind === "none") {
+        return;
+      }
+      if (kind !== "highpass") {
+        add(filter("highshelf", 5000, high ?? 1));
+      }
+      if (kind !== "lowpass") {
+        add(filter("lowshelf", 250, low ?? 1));
+      }
+    };
+    const send = buses.get(p.send);
+    if (send) {
+      if (!send.input) {
+        buildBus(send);
+      }
+      const direct = node;
+      applyFilter(p.sendFilter, p.sendHigh, p.sendLow);
+      add(context.createGain()).gain.value = p.sendVolume ?? 1;
+      node.connect(send.input);
+      node = direct;
+    }
+    if (p.filter && p.filter !== "none") {
+      applyFilter(p.filter, p.filterHigh, p.filterLow);
+      add(context.createGain()).gain.value = p.filterVolume ?? 1;
+    }
+    node.connect(context.destination);
+    return graph.rate;
+  }
+  function stopCapture() {
+    const current = capture;
+    capture = undefined;
+    if (current) {
+      current.processor?.disconnect();
+      current.source?.disconnect();
+      for (const track of current.stream?.getTracks() ?? []) {
+        track.stop();
+      }
+    }
+  }
+  async function startCapture(state) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: state.channels,
+          sampleRate: state.rate,
+          autoGainControl: false,
+          echoCancellation: false,
+          noiseSuppression: false
+        }
+      });
+      if (capture !== state || closed) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+      state.stream = stream;
+      state.source = context.createMediaStreamSource(stream);
+      const processor = (state.processor = context.createScriptProcessor(
+        1024,
+        state.channels,
+        1
+      ));
+      let next = 0;
+      processor.onaudioprocess = (event) => {
+        const input = event.inputBuffer;
+        const channels = Array.from({ length: state.channels }, (_, i) =>
+          input.getChannelData(i)
+        );
+        const stride = input.sampleRate / state.rate;
+        for (; next < input.length; next += stride) {
+          if (state.frames >= state.limit) {
+            break;
+          }
+          for (let ch = 0; ch < state.channels; ch++) {
+            const value = clamp(channels[ch][Math.floor(next)], -1, 1);
+            state.data[state.frames * state.channels + ch] =
+              state.bits === 8
+                ? clamp(Math.round(128 + value * 128), 0, 255)
+                : clamp(Math.round(value * 32768), -32768, 32767);
+          }
+          state.frames++;
+        }
+        next = Math.max(0, next - input.length);
+      };
+      state.source.connect(processor);
+      processor.connect(context.destination);
+      state.recording = true;
+    } catch {
+      if (capture === state) {
+        stopCapture();
+      }
+    } finally {
+      state.pending = false;
+    }
+  }
+  function mixer(q) {
+    switch (q.op) {
+      case "devices":
+        return { devices: deviceNames };
+      case "recordStart": {
+        if (!context || !navigator.mediaDevices?.getUserMedia || !deviceNames.length) {
+          return { error: "unavailable" };
+        }
+        if (
+          ![8, 16].includes(q.bits) ||
+          ![1, 2].includes(q.channels) ||
+          !Number.isInteger(q.samples) ||
+          q.samples <= 0 ||
+          q.samples > 16777216 ||
+          !(q.rate >= 8000 && q.rate <= 192000)
+        ) {
+          return { error: "format" };
+        }
+        stopCapture();
+        const data =
+          q.bits === 8
+            ? new Uint8Array(q.samples * q.channels)
+            : new Int16Array(q.samples * q.channels);
+        capture = {
+          pending: true,
+          recording: false,
+          frames: 0,
+          limit: q.samples,
+          bits: q.bits,
+          rate: q.rate,
+          channels: q.channels,
+          data
+        };
+        void startCapture(capture);
+        return { pending: true };
+      }
+      case "recordStop":
+        stopCapture();
+        return {};
+      case "recordState":
+        return {
+          recording: capture?.recording ?? false,
+          pending: capture?.pending ?? false,
+          samples: capture?.frames ?? 0,
+          bits: capture?.bits ?? 16,
+          rate: capture?.rate ?? 44100,
+          channels: capture?.channels ?? 1
+        };
+      case "recordConsume": {
+        if (
+          !capture ||
+          !Number.isInteger(q.count) ||
+          q.count < 0 ||
+          q.count > capture.frames
+        ) {
+          return { error: "request" };
+        }
+        capture.data.copyWithin(
+          0,
+          q.count * capture.channels,
+          capture.frames * capture.channels
+        );
+        capture.frames -= q.count;
+        return {};
+      }
+      case "recordData": {
+        if (
+          !capture ||
+          !Number.isInteger(q.first) ||
+          !Number.isInteger(q.count) ||
+          q.first < 0 ||
+          q.count < 0 ||
+          q.count > 4096
+        ) {
+          return { error: "request" };
+        }
+        const frames = clamp(capture.frames - q.first, 0, q.count);
+        return {
+          frames,
+          data: Array.from(
+            capture.data.subarray(
+              q.first * capture.channels,
+              (q.first + frames) * capture.channels
+            )
+          )
+        };
+      }
+      case "listenerState":
+        return listener;
+      case "distanceModel":
+        if (!/^(none|(linear|inverse|exponent)(clamped)?)$/.test(q.model)) {
+          return { error: "model" };
+        }
+        listener.model = q.model;
+        break;
+      case "listener":
+        for (const key of Object.keys(listener)) {
+          if (Number.isFinite(q[key])) {
+            listener[key] = q[key];
+          }
+        }
+        if (context) {
+          context.listener.setPosition(listener.x, listener.y, listener.z);
+          context.listener.setOrientation(
+            listener.fx,
+            listener.fy,
+            listener.fz,
+            listener.ux,
+            listener.uy,
+            listener.uz
+          );
+        }
+        break;
+      case "effectSupport":
+        return { supported: typeof AudioContext === "function", scene: 64, source: 1 };
+      case "effectList":
+        return { effects: [...buses.keys()] };
+      case "effectInfo": {
+        const bus = buses.get(q.name);
+        return bus
+          ? { type: bus.type, volume: bus.params.volume ?? 1, ...bus.params }
+          : { error: "none" };
+      }
+      case "effectDefine": {
+        const previous = buses.get(q.name);
+        if (!q.name || typeof q.name !== "string") {
+          return { error: "name" };
+        }
+        if (!previous && buses.size >= 64) {
+          return { error: "full" };
+        }
+        if (
+          ![
+            "chorus",
+            "compressor",
+            "distortion",
+            "echo",
+            "equalizer",
+            "flanger",
+            "reverb",
+            "ringmodulator"
+          ].includes(q.type)
+        ) {
+          return { error: "type" };
+        }
+        const params = { ...(q.merge ? previous?.params : {}), ...q.settings };
+        if (previous) {
+          disconnect(previous.nodes);
+        }
+        buses.set(q.name, { type: q.type, params, nodes: [] });
+        break;
+      }
+      case "effectRemove": {
+        const previous = buses.get(q.name);
+        if (!previous) {
+          return { removed: false };
+        }
+        disconnect(previous.nodes);
+        buses.delete(q.name);
+        break;
+      }
+      default:
+        return { error: "request" };
+    }
+    for (const graph of graphs.values()) {
+      route(graph);
+    }
+    return q.op === "effectDefine"
+      ? { ok: true }
+      : q.op === "effectRemove"
+        ? { removed: true }
+        : {};
+  }
+
   function clear(graph) {
     graph.media?.close();
     graph.media = undefined;
@@ -181,6 +667,7 @@ export function prepare(host, resources) {
     if (graph) {
       clear(graph);
       graph.gain.disconnect();
+      disconnect(graph.route);
     }
   }
 
@@ -213,6 +700,7 @@ export function prepare(host, resources) {
     loopStart
   ) {
     const node = context.createBufferSource();
+    node.playbackRate.value = graph.rate;
     node.buffer = buffers.get(sound);
     if (!node.buffer) {
       return true;
@@ -271,6 +759,15 @@ export function prepare(host, resources) {
     const graph = graphs.get(id);
     try {
       switch (op) {
+        case "mixer":
+          return JSON.stringify(mixer(JSON.parse(id)));
+        case "configure": {
+          if (!graph) {
+            return 0;
+          }
+          Object.assign(graph.settings, JSON.parse(args[0]));
+          return route(graph);
+        }
         case "resourceMime":
           return resources[id]?.mime;
         case "decodeResource":
@@ -311,7 +808,13 @@ export function prepare(host, resources) {
           const gain = context.createGain();
           gain.gain.value = args[0];
           gain.connect(context.destination);
-          graphs.set(id, { gain, sources: new Set() });
+          graphs.set(id, {
+            gain,
+            sources: new Set(),
+            route: [],
+            rate: 1,
+            settings: {}
+          });
           return true;
         }
         case "release":
@@ -357,6 +860,13 @@ export function prepare(host, resources) {
         }
         await decode(id, resources[id].bytes, false);
       }
+      if (navigator.mediaDevices?.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const input = devices.find((d) => d.kind === "audioinput");
+        if (input) {
+          deviceNames.push(input.label || "Default recording device");
+        }
+      }
       const options = { capture: true, signal: activation.signal };
       addEventListener("pointerup", unlock, options);
       addEventListener("keydown", unlock, options);
@@ -373,6 +883,11 @@ export function prepare(host, resources) {
         return;
       }
       closed = true;
+      stopCapture();
+      for (const bus of buses.values()) {
+        disconnect(bus.nodes);
+      }
+      buses.clear();
       activation.abort();
       notify?.(effect, "dispose");
       for (const id of graphs.keys()) {
