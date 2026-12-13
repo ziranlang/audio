@@ -69,7 +69,10 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     export PKG_CONFIG_SYSROOT_DIR=
     export PKG_CONFIG_PATH=
     PATH=$toolchain:$PATH
-    CC="$toolchain/$cc" AR=llvm-ar RANLIB=llvm-ranlib
+    # Let the APK link discard individual unused codec functions and tables.
+    # Keep each upstream configure script's CFLAGS and key the cache on CC.
+    CC="$toolchain/$cc -ffunction-sections -fdata-sections"
+    AR=llvm-ar RANLIB=llvm-ranlib
     export CC AR RANLIB PATH
 
     build() {
@@ -99,7 +102,8 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     build opusfile-0.12.tar.gz --disable-doc --disable-examples \
         --disable-http
     build libvorbis-1.3.7.tar.xz
-    build libsamplerate-0.2.2.tar.xz --disable-fftw
+    # Buffered decoding uses best quality and streaming uses fast sinc.
+    build libsamplerate-0.2.2.tar.xz --disable-fftw --disable-sinc-medium
     unset CC AR RANLIB
     unset PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_PATH
 done
