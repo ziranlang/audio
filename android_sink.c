@@ -29,8 +29,6 @@ typedef void (*SetErrorCallback)(AAudioStreamBuilder *, AAudioStream_errorCallba
 typedef int32_t (*OpenStream)(AAudioStreamBuilder *, AAudioStream **);
 typedef int32_t (*RequestStart)(AAudioStream *);
 typedef int32_t (*RequestStop)(AAudioStream *);
-typedef int32_t (*WaitState)(AAudioStream *, aaudio_stream_state_t,
-                             aaudio_stream_state_t *, int64_t);
 typedef int32_t (*CloseStream)(AAudioStream *);
 typedef int32_t (*DeleteBuilder)(AAudioStreamBuilder *);
 typedef const char *(*ResultText)(int32_t);
@@ -96,7 +94,6 @@ static struct {
   OpenStream open;
   RequestStart start;
   RequestStop stop;
-  WaitState wait;
   CloseStream close;
   DeleteBuilder delete_builder;
   ResultText text;
@@ -125,7 +122,6 @@ static int resolve(void) {
       {"AAudioStreamBuilder_openStream", (void **)&aaudio.open},
       {"AAudioStream_requestStart", (void **)&aaudio.start},
       {"AAudioStream_requestStop", (void **)&aaudio.stop},
-      {"AAudioStream_waitForStateChange", (void **)&aaudio.wait},
       {"AAudioStream_close", (void **)&aaudio.close},
       {"AAudioStreamBuilder_delete", (void **)&aaudio.delete_builder},
       {"AAudio_convertResultToText", (void **)&aaudio.text},
@@ -172,24 +168,11 @@ int sink_open(Sink **out, const char **problem) {
   if (builder) {
     aaudio.delete_builder(builder);
   }
-  if (result != AAUDIO_OK) {
-    pthread_mutex_destroy(&sink->lock);
-    pthread_cond_destroy(&sink->space);
-    free(sink);
-    static char message[96];
-    snprintf(message, sizeof message, "AAudio: %s", aaudio.text(result));
-    *problem = message;
-    return 0;
-  }
+  // requestStart is asynchronous. The mixer can fill the ring while the
+  // device starts, and the error callback reports a later disconnection.
   if (result == AAUDIO_OK) {
-    aaudio_stream_state_t state = AAUDIO_STREAM_STATE_STARTING;
-    int32_t waited =
-        aaudio.wait(stream, AAUDIO_STREAM_STATE_STARTING, &state, 200000000LL);
-    if (waited != AAUDIO_OK && waited != AAUDIO_ERROR_TIMEOUT) {
-      result = waited;
-    } else if (waited == AAUDIO_OK && state != AAUDIO_STREAM_STATE_STARTED) {
-      result = AAUDIO_ERROR_INTERNAL;
-    }
+    sink->stream = stream;
+    result = aaudio.start(stream);
   }
   if (result != AAUDIO_OK) {
     if (stream) {
