@@ -183,6 +183,12 @@ export function prepare(host, resources) {
   };
   let capture;
   const deviceNames = [];
+  // Discover the default input while the browser loads the WebAssembly host.
+  // The first synchronous device query still sees the completed result.
+  const inputDevice = navigator.mediaDevices
+    ?.enumerateDevices?.()
+    .then((devices) => devices.find((device) => device.kind === "audioinput"))
+    .catch(() => undefined);
   const db = (gain) => 20 * Math.log10(Math.max(0.0001, gain));
   const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
   function disconnect(nodes) {
@@ -860,12 +866,12 @@ export function prepare(host, resources) {
         }
         await decode(id, resources[id].bytes, false);
       }
-      if (navigator.mediaDevices?.enumerateDevices) {
-        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-        const input = devices.find((d) => d.kind === "audioinput");
-        if (input) {
-          deviceNames.push(input.label || "Default recording device");
-        }
+      const input = await inputDevice;
+      if (closed) {
+        return;
+      }
+      if (input) {
+        deviceNames.push(input.label || "Default recording device");
       }
       const options = { capture: true, signal: activation.signal };
       addEventListener("pointerup", unlock, options);
