@@ -701,6 +701,19 @@ static ZxValue command(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t c
     return zx_void();
   }
   WebAudio host = {r, args[0]};
+  /* Long reading sessions can exceed the decoded buffer budget even with
+     only one voice at a time. Between voices, release the late buffers before
+     the next request needs space. The original encoded resources stay valid. */
+  if (!state->voices && !state->pending &&
+      state->late_bytes >= DECODED_BUDGET * 3 / 4) {
+    for (size_t i = state->embedded_count; i < state->resource_count; i++) {
+      if (state->resources[i] > 0) {
+        zx_audio_web_effect(host, "dropBuffer", &(double){(double)i}, 1);
+        state->resources[i] = RESOURCE_COLD;
+      }
+    }
+    state->late_bytes = 0;
+  }
   scan_resources(state, host, args[1]);
   ZxValue plan = validate(r, state, args[2]);
   return zx_json_stringify(r, dispatch(state, host, args[2], plan));
