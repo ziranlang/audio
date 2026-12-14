@@ -15,6 +15,9 @@ sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
 ndk=${ANDROID_NDK_HOME:-$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1)}
 toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 test -d "$toolchain" || { echo "Android NDK not found under $sdk/ndk" >&2; exit 1; }
+# Clang records physical builtin-header paths in upstream debug information.
+ndk=$(realpath "$ndk")
+toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
 fetch() {
     name=$1
@@ -73,7 +76,7 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     # Keep each upstream configure script's CFLAGS and key the cache on CC.
     # Map the checkout root to a stable prefix so __FILE__ strings and the
     # upstream -g debug paths stay identical across checkout locations.
-    CC="$toolchain/$cc -ffunction-sections -fdata-sections -ffile-prefix-map=$root=."
+    CC="$toolchain/$cc -ffunction-sections -fdata-sections -ffile-prefix-map=$root=. -ffile-prefix-map=$ndk=/ziran-android-ndk"
     AR=llvm-ar RANLIB=llvm-ranlib
     export CC AR RANLIB PATH
 
