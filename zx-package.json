@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "ziran/audio",
+  "license": "BSD-3-Clause",
   "description": "Mix sounds and stream WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus.",
   "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
   "dependencies": {
@@ -27,5 +28,6 @@
       "web-playback.c",
       "web-playback.h"
     ]
-  }
+  },
+  "assets": ["LICENSE"]
 }
