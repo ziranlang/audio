@@ -925,7 +925,9 @@ static int start(Audio *audio) {
 #else
   static const pa_sample_spec format = {
       .format = PA_SAMPLE_FLOAT32LE, .rate = AUDIO_RATE, .channels = AUDIO_CHANNELS};
-  uint32_t latency = (uint32_t)(AUDIO_RATE * AUDIO_CHANNELS * sizeof(float) / 20);
+  /* Keep three mixer blocks queued. This leaves two blocks of scheduling
+     headroom while reducing input-to-sound latency and the final drain. */
+  uint32_t latency = 3 * BLOCK_FRAMES * AUDIO_CHANNELS * sizeof(float);
   pa_buffer_attr buffer = {.maxlength = (uint32_t)-1,
                            .tlength = latency,
                            .prebuf = (uint32_t)-1,
