@@ -71,7 +71,9 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     PATH=$toolchain:$PATH
     # Let the APK link discard individual unused codec functions and tables.
     # Keep each upstream configure script's CFLAGS and key the cache on CC.
-    CC="$toolchain/$cc -ffunction-sections -fdata-sections"
+    # Map the checkout root to a stable prefix so __FILE__ strings and the
+    # upstream -g debug paths stay identical across checkout locations.
+    CC="$toolchain/$cc -ffunction-sections -fdata-sections -ffile-prefix-map=$root=."
     AR=llvm-ar RANLIB=llvm-ranlib
     export CC AR RANLIB PATH
 
