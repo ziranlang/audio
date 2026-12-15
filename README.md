@@ -58,6 +58,30 @@ sounds stop.
 Build requirements on Linux: `libopusfile-dev`, `libvorbis-dev`,
 `libsamplerate0-dev`, `libpulse-dev` and `libsndfile1-dev` (Debian).
 
+C99 integrations can include `pcm-client.h` to call the same `audio` service.
+`zx_audio_pcm_begin(frames)` allocates a stable, zeroed stereo 48 kHz float
+buffer; `zx_audio_pcm_write(id, firstFrame, samples, frames)` overwrites a range
+without changing its length or untouched tail. `zx_audio_pcm_create` combines
+allocation and upload. Each wire chunk contains at most 1024 frames. PCM buffers
+share the 256 MiB decoded budget and remain allocated until `unload` with their
+ID. Multiple playback voices can share one buffer. Writes retain other voice
+cursors; browser sources restart at their current positions to acquire the new
+contents. Invalid sizes, ranges and nonfinite samples return an error.
+
+`zx_audio_request` accepts a value object with an `op` field and returns the
+service result. `deviceOpen`, `deviceReady` and `deviceClose` control the real
+output; closing stops voices and permits reopening. Browser readiness means a
+running AudioContext and may remain false until a trusted interaction.
+`masterVolume` accepts `volume` from 0 to 4; `masterState` returns it.
+`play` and `voiceState` accept `rate`, `leftGain` and `rightGain`, with channel
+gains defaulting to 1. Each gain ranges from 0 to 4; the caller supplies its
+panning law. `play` also accepts `paused` for configuring a voice before sound
+starts. Existing `pause`, `resume`, `seek`, `tell`, `queue` and `unload` operations
+use these same voices and IDs.
+Queued voices report cumulative consumed frames through `tell`, including clips
+discarded after a queue append. Seeking starts a new cursor within the retained
+queue on both native and browser output.
+
 Android uses the same decoder and mixer with AAudio output. The browser decodes
 the imported resources with Web Audio before starting the runtime, and schedules
 the validated clip ranges through its Web Audio graph. The browser opens its

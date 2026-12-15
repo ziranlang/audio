@@ -24,6 +24,7 @@ enum LoadState { LOAD_PENDING, LOAD_READY, LOAD_FAILED, LOAD_CONSUMED };
 typedef struct WebSound {
   struct WebSound *next;
   uint32_t id, frames;
+  int mutable_pcm;
   size_t encoded;
   enum LoadState state;
 } WebSound;
@@ -332,11 +333,35 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
     ZxValue value = zx_number((double)frames / AUDIO_RATE);
     return zx_object(runtime, &key, &value, 1);
   }
-  static const char *const extra[] = {
-      "voiceState", "pauseAll",      "activeCount",   "seek",          "tell",
-      "listener",   "listenerState", "distanceModel", "effectDefine",  "effectRemove",
-      "effectInfo", "effectList",    "effectSupport", "devices",       "recordStart",
-      "recordStop", "recordState",   "recordData",    "recordConsume", "recordPause", "recordPermission", NULL};
+  static const char *const extra[] = {"voiceState",
+                                      "pauseAll",
+                                      "activeCount",
+                                      "seek",
+                                      "tell",
+                                      "listener",
+                                      "listenerState",
+                                      "distanceModel",
+                                      "effectDefine",
+                                      "effectRemove",
+                                      "effectInfo",
+                                      "effectList",
+                                      "effectSupport",
+                                      "devices",
+                                      "recordStart",
+                                      "recordStop",
+                                      "recordState",
+                                      "recordData",
+                                      "recordConsume",
+                                      "recordPause",
+                                      "recordPermission",
+                                      "deviceOpen",
+                                      "deviceReady",
+                                      "deviceClose",
+                                      "masterVolume",
+                                      "masterState",
+                                      "pcmBegin",
+                                      "pcmWrite",
+                                      NULL};
   for (int i = 0; extra[i]; i++) {
     if (is(operation, extra[i])) {
       return request;
@@ -574,12 +599,65 @@ static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue
   if (op.type == ZX_VOID) {
     return plan;
   }
+  if (is(op, "pcmBegin")) {
+    double frames = number(field(r, plan, "frames"), 0);
+    if (!(frames > 0 && frames <= AUDIO_PCM_MAX_FRAMES && frames == floor(frames)) ||
+        frames > DECODED_BUDGET / 8 - state->downloaded_frames ||
+        state->uploads.next == UINT32_MAX) {
+      return error(r, "pcm");
+    }
+    uint32_t id = ++state->uploads.next;
+    WebSound *sound = new_sound(state, id, 0);
+    if (!sound) {
+      return error(r, "memory");
+    }
+    if (!zx_truth(zx_audio_web_effect(host, "pcmBegin", (double[]){id, frames}, 2))) {
+      unload(state, host, id);
+      return error(r, "pcm");
+    }
+    sound->frames = (uint32_t)frames;
+    sound->mutable_pcm = 1;
+    sound->state = LOAD_CONSUMED;
+    state->downloaded_frames += sound->frames;
+    return result(r, "id", zx_number(id));
+  }
+  if (is(op, "pcmWrite")) {
+    double id = resource_index(field(r, plan, "id"));
+    WebSound *sound = *sound_link(state, id);
+    double offset = number(field(r, plan, "offset"), -1);
+    ZxValue samples = field(r, plan, "samples");
+    size_t count = samples.type == ZX_ARRAY ? samples.heap->length : 0;
+    int valid = sound && sound->mutable_pcm && count && count % 2 == 0 &&
+                count <= AUDIO_PCM_CHUNK_FRAMES * AUDIO_CHANNELS && offset >= 0 &&
+                offset == floor(offset) && offset <= sound->frames &&
+                count / AUDIO_CHANNELS <= sound->frames - (size_t)offset;
+    for (size_t i = 0; valid && i < count; i++) {
+      ZxValue sample = samples.heap->items[i];
+      valid = sample.type == ZX_NUMBER && isfinite(sample.number) &&
+              fabs(sample.number) <= 3.4028234663852886e38;
+    }
+    if (!valid ||
+        !zx_truth(zx_call(r, host.callback,
+                          (ZxValue[]){zx_utf8(r, "pcmWrite"), zx_number(id), request},
+                          3))) {
+      return error(r, "pcm");
+    }
+    ZxValue refresh = field(r, plan, "refresh");
+    if (refresh.type != ZX_BOOLEAN || zx_truth(refresh)) {
+      zx_audio_web_refresh_sound(host, &state->voices, (uint32_t)id);
+    }
+    return result(r, "ok", zx_boolean(1));
+  }
+  if (is(op, "deviceClose")) {
+    control(state, host, zx_object(r, NULL, NULL, 0), zx_utf8(r, "stopAll"));
+  }
   if (is(op, "prepare")) {
     return prepare_voice(state, host, request, plan);
   }
   if (is(op, "play")) {
     if (state->next_voice == AUDIO_WEB_MAX_ID ||
-        !activate(state, host, plan, ++state->next_voice, 0, -1)) {
+        !activate(state, host, plan, ++state->next_voice,
+                  zx_truth(field(r, zx_json_parse(r, request, 0), "paused")), -1)) {
       return error(r, "unavailable");
     }
     return result(r, "id", zx_number(state->next_voice));
@@ -650,7 +728,9 @@ static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue
       if (rate > 0) {
         p->rate = rate;
       }
-    } else if (!zx_audio_web_adjust(host, &state->voices, id, seconds, rate, loop)) {
+    } else if (!(is(op, "seek") ? zx_audio_web_seek(host, &state->voices, id, seconds)
+                                : zx_audio_web_adjust(host, &state->voices, id, seconds,
+                                                      rate, loop))) {
       return error(r, "voice");
     }
     return zx_object(r, NULL, NULL, 0);

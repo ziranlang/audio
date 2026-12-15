@@ -4,9 +4,30 @@ export function prepare(host, resources) {
   const buffers = new Map();
   const streams = new Map();
   const graphs = new Map();
-  const activation = new AbortController();
+  let activation = new AbortController();
   let decoder, context, readUpload, decoded, notify, command, stage;
+  let master,
+    masterVolume = 1;
   let closed = false;
+  let deviceClosed = false;
+
+  function outputNode() {
+    if (!master) {
+      master = context.createGain();
+      master.gain.value = masterVolume;
+      master.connect(context.destination);
+    }
+    return master;
+  }
+
+  function armActivation() {
+    activation.abort();
+    activation = new AbortController();
+    const options = { capture: true, signal: activation.signal };
+    addEventListener("pointerup", unlock, options);
+    addEventListener("keydown", unlock, options);
+    addEventListener("click", unlock, options);
+  }
 
   async function decode(id, bytes, late) {
     let buffer;
@@ -47,11 +68,16 @@ export function prepare(host, resources) {
   }
 
   function unlock(event) {
-    if (!event.isTrusted || closed || typeof AudioContext !== "function") {
+    if (
+      !event.isTrusted ||
+      closed ||
+      deviceClosed ||
+      typeof AudioContext !== "function"
+    ) {
       return;
     }
     try {
-      context ??= new AudioContext();
+      context ??= new AudioContext({ sampleRate: rate });
       void context.resume().then(
         () => activation.abort(),
         () => {}
@@ -215,7 +241,7 @@ export function prepare(host, resources) {
     const nodes = (bus.nodes = [input, output]);
     bus.input = input;
     output.gain.value = p.volume ?? 1;
-    output.connect(context.destination);
+    output.connect(outputNode());
     let last = input;
     function add(node) {
       last.connect(node);
@@ -396,6 +422,21 @@ export function prepare(host, resources) {
         add(filter("lowshelf", 250, low ?? 1));
       }
     };
+    if (p.leftGain !== undefined || p.rightGain !== undefined) {
+      const split = context.createChannelSplitter(2);
+      const merge = context.createChannelMerger(2);
+      const left = context.createGain(),
+        right = context.createGain();
+      left.gain.value = clamp(p.leftGain ?? 1, 0, 4);
+      right.gain.value = clamp(p.rightGain ?? 1, 0, 4);
+      node.connect(split);
+      split.connect(left, 0);
+      split.connect(right, 1);
+      left.connect(merge, 0, 0);
+      right.connect(merge, 0, 1);
+      graph.route.push(split, left, right, merge);
+      node = merge;
+    }
     const send = buses.get(p.send);
     if (send) {
       if (!send.input) {
@@ -411,7 +452,7 @@ export function prepare(host, resources) {
       applyFilter(p.filter, p.filterHigh, p.filterLow);
       add(context.createGain()).gain.value = p.filterVolume ?? 1;
     }
-    node.connect(context.destination);
+    node.connect(outputNode());
     return graph.rate;
   }
   function stopCapture() {
@@ -452,7 +493,9 @@ export function prepare(host, resources) {
       ));
       let next = 0;
       processor.onaudioprocess = (event) => {
-        if (state.cancelled) return;
+        if (state.cancelled) {
+          return;
+        }
         const input = event.inputBuffer;
         const channels = Array.from({ length: state.channels }, (_, i) =>
           input.getChannelData(i)
@@ -491,6 +534,48 @@ export function prepare(host, resources) {
   }
   function mixer(q) {
     switch (q.op) {
+      case "deviceOpen":
+        try {
+          deviceClosed = false;
+          if (activation.signal.aborted) {
+            armActivation();
+          }
+          context ??= new AudioContext({ sampleRate: rate });
+          void context.resume().catch(() => {});
+          return { ready: context.state === "running" };
+        } catch {
+          return { error: "unavailable" };
+        }
+      case "deviceReady":
+        return { ready: context?.state === "running" };
+      case "deviceClose": {
+        deviceClosed = true;
+        stopCapture();
+        for (const id of graphs.keys()) {
+          release(id);
+        }
+        for (const bus of buses.values()) {
+          disconnect(bus.nodes);
+          bus.input = undefined;
+        }
+        master?.disconnect();
+        master = undefined;
+        const previous = context;
+        context = undefined;
+        if (previous) {
+          void previous.close().catch(() => {});
+        }
+        armActivation();
+        return {};
+      }
+      case "masterVolume":
+        masterVolume = clamp(Number.isFinite(q.volume) ? q.volume : 1, 0, 4);
+        if (master) {
+          master.gain.value = masterVolume;
+        }
+        return {};
+      case "masterState":
+        return { volume: masterVolume };
       case "devices":
         return { devices: deviceNames };
       case "recordPermission":
@@ -817,6 +902,26 @@ export function prepare(host, resources) {
         }
         case "dropBuffer":
           return buffers.delete(id);
+        case "pcmBegin":
+          buffers.set(
+            id,
+            new AudioBuffer({ length: args[0], numberOfChannels: 2, sampleRate: rate })
+          );
+          return true;
+        case "pcmWrite": {
+          const data = JSON.parse(args[0]);
+          const buffer = buffers.get(id);
+          if (!buffer) {
+            return false;
+          }
+          const left = buffer.getChannelData(0),
+            right = buffer.getChannelData(1);
+          for (let n = 0; n < data.samples.length / 2; n++) {
+            left[data.offset + n] = data.samples[n * 2];
+            right[data.offset + n] = data.samples[n * 2 + 1];
+          }
+          return true;
+        }
         case "dropStream":
           dropStream(id);
           return true;
@@ -832,7 +937,7 @@ export function prepare(host, resources) {
           }
           const gain = context.createGain();
           gain.gain.value = args[0];
-          gain.connect(context.destination);
+          gain.connect(outputNode());
           graphs.set(id, {
             gain,
             sources: new Set(),
@@ -892,10 +997,7 @@ export function prepare(host, resources) {
       if (input) {
         deviceNames.push(input.label || "Default recording device");
       }
-      const options = { capture: true, signal: activation.signal };
-      addEventListener("pointerup", unlock, options);
-      addEventListener("keydown", unlock, options);
-      addEventListener("click", unlock, options);
+      armActivation();
     },
     call(request) {
       return command?.(effect, resources.length, request);

@@ -6,7 +6,7 @@
 
 struct WebAudioVoice {
   WebAudioVoice *next;
-  double id, duration, started, offset, end, next_cycle, rate;
+  double id, duration, started, offset, end, next_cycle, rate, base;
   unsigned generation;
   size_t count;
   int loop, paused, streamed, media, media_loop;
@@ -223,7 +223,7 @@ void zx_audio_web_control(WebAudio host, WebAudioVoice **voices, const char *op,
 }
 
 /* Offsets are always in media seconds, independent of the device clock. */
-double zx_audio_web_tell(WebAudio host, WebAudioVoice *voices, double id) {
+static double cursor(WebAudio host, WebAudioVoice *voices, double id) {
   WebAudioVoice *v = *voice_link(&voices, id);
   if (!v) {
     return -1;
@@ -239,6 +239,11 @@ double zx_audio_web_tell(WebAudio host, WebAudioVoice *voices, double id) {
   return v->loop ? fmod(offset, v->duration) : fmin(offset, v->duration);
 }
 
+double zx_audio_web_tell(WebAudio host, WebAudioVoice *voices, double id) {
+  WebAudioVoice *voice = *voice_link(&voices, id);
+  return voice ? voice->base + cursor(host, voices, id) : -1;
+}
+
 int zx_audio_web_adjust(WebAudio host, WebAudioVoice **voices, double id,
                         double seconds, double rate, int loop) {
   WebAudioVoice **link = voice_link(voices, id), *v = *link;
@@ -250,7 +255,7 @@ int zx_audio_web_adjust(WebAudio host, WebAudioVoice **voices, double id,
     return 1;
   }
   if (seconds < 0) {
-    seconds = zx_audio_web_tell(host, *voices, id);
+    seconds = cursor(host, *voices, id);
   }
   if (loop >= 0) {
     v->loop = loop;
@@ -268,6 +273,16 @@ int zx_audio_web_adjust(WebAudio host, WebAudioVoice **voices, double id,
     return 0;
   }
   return 1;
+}
+
+int zx_audio_web_seek(WebAudio host, WebAudioVoice **voices, double id,
+                      double seconds) {
+  WebAudioVoice *voice = *voice_link(voices, id);
+  if (!voice) {
+    return 0;
+  }
+  voice->base = 0;
+  return zx_audio_web_adjust(host, voices, id, seconds, 0, -1);
 }
 
 size_t zx_audio_web_active(WebAudioVoice *voices, double *out, size_t capacity) {
@@ -289,10 +304,12 @@ int zx_audio_web_append(WebAudio host, WebAudioVoice **voices, double id,
   if (!v || v->streamed || v->loop || !count || count > AUDIO_MAX_PARTS) {
     return 0;
   }
-  double position = zx_audio_web_tell(host, *voices, id);
+  double position = cursor(host, *voices, id), removed = 0;
   size_t done = 0;
   while (done < v->count && position >= v->clips[done].frames / (double)AUDIO_RATE) {
-    position -= v->clips[done++].frames / (double)AUDIO_RATE;
+    double duration = v->clips[done++].frames / (double)AUDIO_RATE;
+    position -= duration;
+    removed += duration;
   }
   size_t remain = v->count - done;
   if (remain + count > AUDIO_MAX_PARTS) {
@@ -303,6 +320,7 @@ int zx_audio_web_append(WebAudio host, WebAudioVoice **voices, double id,
     return 0;
   }
   *next = *v;
+  next->base += removed;
   next->count = remain + count;
   next->duration = 0;
   memcpy(next->clips, v->clips + done, remain * sizeof *clips);
@@ -350,6 +368,24 @@ void zx_audio_web_unload(WebAudio host, WebAudioVoice **voices, uint32_t id) {
     } else {
       voices = &voice->next;
     }
+  }
+}
+
+/* WebAudio acquires buffer contents at start. Rebuild affected sources at
+ * their current positions after an in-place PCM edit, preserving each alias. */
+void zx_audio_web_refresh_sound(WebAudio host, WebAudioVoice **voices, uint32_t id) {
+  WebAudioVoice *voice = *voices;
+  while (voice) {
+    WebAudioVoice *next = voice->next;
+    int uses = 0;
+    for (size_t i = 0; i < voice->count; i++) {
+      uses |= voice->clips[i].sound == id;
+    }
+    if (uses && !voice->paused) {
+      double position = cursor(host, *voices, voice->id);
+      zx_audio_web_adjust(host, voices, voice->id, position, 0, -1);
+    }
+    voice = next;
   }
 }
 

@@ -29,6 +29,7 @@
       "stream-decode.c",
       "stream-android.c",
       "protocol.h",
+      "pcm-client.h",
       "upload.h",
       "android_sink.c",
       "android_sink.h",
