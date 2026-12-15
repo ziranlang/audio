@@ -11,13 +11,74 @@ export function prepare(host, resources) {
   let closed = false;
   let deviceClosed = false;
 
+  // Keep this node ahead of master gain. All voices and effect returns feed
+  // the same input, including voices that started before registration.
+  let mixInput, processor;
+  function stopProcessing() {
+    if (processor) {
+      processor.onaudioprocess = null;
+      mixInput.disconnect(processor);
+      processor.disconnect();
+      processor = undefined;
+      mixInput.connect(master);
+    }
+  }
+
+  function startProcessing(callback) {
+    if (
+      closed ||
+      !context ||
+      context.state !== "running" ||
+      processor ||
+      typeof callback !== "function"
+    ) {
+      return;
+    }
+    const input = outputNode();
+    // ZX callbacks run on the same thread as the application. Never copy
+    // function state to a worklet or forward an unprocessed block.
+    const node = context.createScriptProcessor(1024, 2, 2);
+    node.onaudioprocess = ({ inputBuffer, outputBuffer }) => {
+      if (processor !== node) {
+        return;
+      }
+      const left = inputBuffer.getChannelData(0);
+      const right = inputBuffer.getChannelData(1);
+      const block = [0];
+      for (let i = 0; i < left.length; i++) {
+        block.push(left[i], right[i]);
+      }
+      const samples = callback(block);
+      if (
+        samples !== block ||
+        samples.length !== 1 + 2 * left.length ||
+        !samples.every(Number.isFinite)
+      ) {
+        return;
+      }
+      const outLeft = outputBuffer.getChannelData(0);
+      const outRight = outputBuffer.getChannelData(1);
+      for (let i = 0; i < left.length; i++) {
+        outLeft[i] = samples[1 + 2 * i];
+        outRight[i] = samples[2 + 2 * i];
+      }
+    };
+    input.disconnect(master);
+    input.connect(node);
+    node.connect(master);
+    processor = node;
+    return 2;
+  }
+
   function outputNode() {
     if (!master) {
       master = context.createGain();
       master.gain.value = masterVolume;
       master.connect(context.destination);
+      mixInput = context.createGain();
+      mixInput.connect(master);
     }
-    return master;
+    return mixInput;
   }
 
   function armActivation() {
@@ -560,6 +621,9 @@ export function prepare(host, resources) {
           disconnect(bus.nodes);
           bus.input = undefined;
         }
+        stopProcessing();
+        mixInput?.disconnect();
+        mixInput = undefined;
         master?.disconnect();
         master = undefined;
         const previous = context;
@@ -1016,6 +1080,15 @@ export function prepare(host, resources) {
       return command?.(effect, resources.length, request);
     },
     callValue(request) {
+      if (Array.isArray(request)) {
+        if (request.length === 2 && request[0] === "mixStart") {
+          return startProcessing(request[1]);
+        }
+        if (request.length === 1 && request[0] === "mixStop") {
+          stopProcessing();
+          return true;
+        }
+      }
       return stage?.(effect, request) ?? false;
     },
     dispose() {
@@ -1023,6 +1096,7 @@ export function prepare(host, resources) {
         return;
       }
       closed = true;
+      stopProcessing();
       stopCapture();
       for (const bus of buses.values()) {
         disconnect(bus.nodes);

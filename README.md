@@ -68,6 +68,16 @@ ID. Multiple playback voices can share one buffer. Writes retain other voice
 cursors; browser sources restart at their current positions to acquire the new
 contents. Invalid sizes, ranges and nonfinite samples return an error.
 
+With the device open, `zx_audio_mix_begin(callback)` registers one application
+callback for the combined voices and effect returns before master volume and
+clipping. It receives writable interleaved stereo floats at 48 kHz and a frame
+count, even when the input is silent. Call `zx_audio_mix_end()` before closing
+the device. On Linux, call `zx_audio_mix_pump()` regularly on the application
+thread. The mixer queues four 480-frame blocks, adding 40 ms of latency. It
+outputs silence at startup and for missed deadlines. Sequence numbers prevent
+late replies from replacing newer audio. In the browser, yield to the event
+loop so Web Audio can dispatch 1024-frame blocks on the application thread.
+
 `zx_audio_request` accepts a value object with an `op` field and returns the
 service result. `deviceOpen`, `deviceReady` and `deviceClose` control the real
 output; closing stops voices and permits reopening. Browser readiness means a

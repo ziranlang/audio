@@ -281,9 +281,22 @@ typedef struct Recorder {
   int recording;
 } Recorder;
 
+enum { MIX_SLOTS = 4 };
+
+typedef struct {
+  uint64_t sequence;
+
+  enum { MIX_EMPTY, MIX_PENDING, MIX_TAKEN, MIX_READY } state;
+
+  float samples[BLOCK_FRAMES * AUDIO_CHANNELS];
+} MixSlot;
+
 typedef struct {
   ZxRuntime *runtime;
   pthread_mutex_t lock;
+  int processing;
+  uint64_t sequence;
+  MixSlot mix[MIX_SLOTS];
   pthread_cond_t wake;
   pthread_t thread;
   int started, closing, broken;
@@ -854,6 +867,25 @@ static void process_bus(EffectBus *bus) {
   }
 }
 
+/* The device owns the clock. Give the application four block periods to
+ * process a mix. An overdue response is discarded, never played out of order.
+ * Only samples and sequence numbers cross the mixer thread boundary. */
+static void process_mix(Audio *audio, float *block) {
+  MixSlot *slot = &audio->mix[audio->sequence % MIX_SLOTS];
+  for (size_t i = 0; i < BLOCK_FRAMES * AUDIO_CHANNELS; i++) {
+    float input = block[i];
+    block[i] = slot->state == MIX_READY ? slot->samples[i] : 0;
+    slot->samples[i] = input;
+  }
+  slot->sequence = ++audio->sequence;
+  slot->state = MIX_PENDING;
+}
+
+static void clear_mix(Audio *audio) {
+  audio->processing = 0;
+  memset(audio->mix, 0, sizeof audio->mix);
+}
+
 static void mix_block(Audio *audio, float *block) {
   memset(block, 0, BLOCK_FRAMES * AUDIO_CHANNELS * sizeof *block);
   for (EffectBus *bus = audio->effects; bus; bus = bus->next) {
@@ -880,6 +912,9 @@ static void mix_block(Audio *audio, float *block) {
       }
     }
   }
+  if (audio->processing) {
+    process_mix(audio, block);
+  }
   for (size_t i = 0; i < BLOCK_FRAMES * AUDIO_CHANNELS; i++) {
     block[i] *= audio->master_volume;
     block[i] = block[i] > 1 ? 1 : block[i] < -1 ? -1 : block[i];
@@ -891,7 +926,7 @@ static void *mixer(void *state) {
   float block[BLOCK_FRAMES * AUDIO_CHANNELS];
   for (;;) {
     pthread_mutex_lock(&audio->lock);
-    while (!audio->voices && !audio->closing) {
+    while (!audio->voices && !audio->processing && !audio->closing) {
       pthread_cond_wait(&audio->wake, &audio->lock);
     }
     if (audio->closing) {
@@ -971,6 +1006,7 @@ static int start(Audio *audio) {
 /* The request thread holds the state lock. Join outside it so the mixer can
  * finish its current write and observe closing before releasing the sink. */
 static void close_output(Audio *audio) {
+  clear_mix(audio);
   audio->closing = 1;
   pthread_cond_signal(&audio->wake);
   pthread_mutex_unlock(&audio->lock);
@@ -1691,6 +1727,71 @@ static const char *effect_params(ZxRuntime *runtime, int type, ZxValue settings,
   return NULL;
 }
 
+/* Called on the application thread. Never retain a VM value in the mixer. */
+static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
+  Audio *audio = state;
+  if (request.type != ZX_ARRAY || request.heap->length < 1) {
+    return zx_void();
+  }
+  ZxValue *args = request.heap->items;
+  size_t length = request.heap->length;
+  ZxValue result = zx_void();
+  pthread_mutex_lock(&audio->lock);
+  if (length == 2 && is(args[0], "mixStart") && args[1].type == ZX_FUNCTION &&
+      audio->stream && !audio->broken && !audio->closing && !audio->processing) {
+    audio->processing = 1;
+    pthread_cond_signal(&audio->wake);
+    result = zx_number(1);
+  } else if (length == 1 && is(args[0], "mixStop")) {
+    clear_mix(audio);
+    result = zx_boolean(1);
+  } else if (audio->processing && length == 1 && is(args[0], "mixRead")) {
+    MixSlot *next = NULL;
+    for (int i = 0; i < MIX_SLOTS; i++) {
+      MixSlot *slot = &audio->mix[i];
+      if (slot->state == MIX_PENDING && (!next || slot->sequence < next->sequence)) {
+        next = slot;
+      }
+    }
+    if (next) {
+      ZxValue values[1 + BLOCK_FRAMES * AUDIO_CHANNELS];
+      next->state = MIX_TAKEN;
+      values[0] = zx_number((double)next->sequence);
+      for (size_t i = 0; i < BLOCK_FRAMES * AUDIO_CHANNELS; i++) {
+        values[1 + i] = zx_number(next->samples[i]);
+      }
+      pthread_mutex_unlock(&audio->lock);
+      return zx_array(runtime, values, 1 + BLOCK_FRAMES * AUDIO_CHANNELS);
+    }
+  } else if (audio->processing && length == 2 && is(args[0], "mixWrite") &&
+             args[1].type == ZX_ARRAY &&
+             args[1].heap->length == 1 + BLOCK_FRAMES * AUDIO_CHANNELS) {
+    const ZxValue *values = args[1].heap->items;
+    for (int i = 0; i < MIX_SLOTS; i++) {
+      MixSlot *slot = &audio->mix[i];
+      if (slot->state != MIX_TAKEN || values[0].type != ZX_NUMBER ||
+          values[0].number != (double)slot->sequence) {
+        continue;
+      }
+      size_t j = 0;
+      for (; j < BLOCK_FRAMES * AUDIO_CHANNELS; j++) {
+        ZxValue v = values[1 + j];
+        if (v.type != ZX_NUMBER || !isfinite((float)v.number)) {
+          break;
+        }
+        slot->samples[j] = (float)v.number;
+      }
+      if (j == BLOCK_FRAMES * AUDIO_CHANNELS) {
+        slot->state = MIX_READY;
+        result = zx_boolean(1);
+      }
+      break;
+    }
+  }
+  pthread_mutex_unlock(&audio->lock);
+  return result;
+}
+
 static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   Audio *audio = state;
   if (input.type != ZX_STRING || input.heap->length > 65536) {
@@ -2379,6 +2480,7 @@ static void dispose(void *state) {
   Audio *audio = state;
   record_stop(audio);
   pthread_mutex_lock(&audio->lock);
+  clear_mix(audio);
   audio->closing = 1;
   pthread_cond_signal(&audio->wake);
   pthread_mutex_unlock(&audio->lock);
@@ -2437,5 +2539,6 @@ void zx_audio_prepare(ZxRuntime *runtime, void *platform) {
   pthread_cond_init(&audio->wake, NULL);
   pthread_mutex_init(&audio->recorder.lock, NULL);
   zx_register_service(runtime, "audio", call, audio, dispose);
+  zx_register_value_service(runtime, "audio", exchange_mix, audio, NULL);
   zx_register_value_service(runtime, "audio-stream", load_stream, audio, NULL);
 }
