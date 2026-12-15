@@ -64,6 +64,7 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     case "$abi" in
         armeabi-v7a) host=arm-linux-androideabi; cc=armv7a-linux-androideabi21-clang ;;
         arm64-v8a) host=aarch64-linux-android; cc=aarch64-linux-android21-clang ;;
+        x86) host=i686-linux-android; cc=i686-linux-android21-clang ;;
         x86_64) host=x86_64-linux-android; cc=x86_64-linux-android21-clang ;;
         *) echo "unsupported Android ABI: $abi" >&2; exit 1 ;;
     esac
@@ -106,7 +107,13 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     build opus-1.5.2.tar.gz --disable-doc --disable-extra-programs
     build opusfile-0.12.tar.gz --disable-doc --disable-examples \
         --disable-http
-    build libvorbis-1.3.7.tar.xz
+    # Vorbis selects GCC-only -mno-ieee-fp for i686 Linux. Use its
+    # portable compiler profile for NDK Clang, including configure probes.
+    if [ "$abi" = x86 ]; then
+        build libvorbis-1.3.7.tar.xz ac_cv_c_compiler_gnu=no CFLAGS=-O3
+    else
+        build libvorbis-1.3.7.tar.xz
+    fi
     # Buffered decoding uses best quality and streaming uses fast sinc.
     build libsamplerate-0.2.2.tar.xz --disable-fftw --disable-sinc-medium
     unset CC AR RANLIB
