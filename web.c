@@ -333,35 +333,17 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
     ZxValue value = zx_number((double)frames / AUDIO_RATE);
     return zx_object(runtime, &key, &value, 1);
   }
-  static const char *const extra[] = {"voiceState",
-                                      "pauseAll",
-                                      "activeCount",
-                                      "seek",
-                                      "tell",
-                                      "listener",
-                                      "listenerState",
-                                      "distanceModel",
-                                      "effectDefine",
-                                      "effectRemove",
-                                      "effectInfo",
-                                      "effectList",
-                                      "effectSupport",
-                                      "devices",
-                                      "recordStart",
-                                      "recordStop",
-                                      "recordState",
-                                      "recordData",
-                                      "recordConsume",
-                                      "recordPause",
-                                      "recordPermission",
-                                      "deviceOpen",
-                                      "deviceReady",
-                                      "deviceClose",
-                                      "masterVolume",
-                                      "masterState",
-                                      "pcmBegin",
-                                      "pcmWrite",
-                                      NULL};
+  static const char *const extra[] = {
+      "voiceState",       "voiceInfo",     "pauseAll",
+      "activeCount",      "seek",          "tell",
+      "listener",         "listenerState", "distanceModel",
+      "effectDefine",     "effectRemove",  "effectInfo",
+      "effectList",       "effectSupport", "devices",
+      "recordStart",      "recordStop",    "recordState",
+      "recordData",       "recordConsume", "recordPause",
+      "recordPermission", "deviceOpen",    "deviceReady",
+      "deviceClose",      "masterVolume",  "masterState",
+      "pcmBegin",         "pcmWrite",      NULL};
   for (int i = 0; extra[i]; i++) {
     if (is(operation, extra[i])) {
       return request;

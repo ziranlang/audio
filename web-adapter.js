@@ -344,6 +344,7 @@ export function prepare(host, resources) {
     const p = graph.settings;
     graph.gain.disconnect();
     disconnect(graph.route);
+    graph.channelGains = undefined;
     let node = graph.gain;
     const add = (next) => {
       node.connect(next);
@@ -429,6 +430,7 @@ export function prepare(host, resources) {
         right = context.createGain();
       left.gain.value = clamp(p.leftGain ?? 1, 0, 4);
       right.gain.value = clamp(p.rightGain ?? 1, 0, 4);
+      graph.channelGains = { left, right };
       node.connect(split);
       split.connect(left, 0);
       split.connect(right, 1);
@@ -576,6 +578,17 @@ export function prepare(host, resources) {
         return {};
       case "masterState":
         return { volume: masterVolume };
+      case "voiceInfo": {
+        const graph = graphs.get(q.id);
+        return graph
+          ? {
+              volume: graph.gain.gain.value,
+              rate: graph.rate,
+              leftGain: graph.channelGains?.left.gain.value ?? 1,
+              rightGain: graph.channelGains?.right.gain.value ?? 1
+            }
+          : { error: "voice" };
+      }
       case "devices":
         return { devices: deviceNames };
       case "recordPermission":

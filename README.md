@@ -78,6 +78,9 @@ gains defaulting to 1. Each gain ranges from 0 to 4; the caller supplies its
 panning law. `play` also accepts `paused` for configuring a voice before sound
 starts. Existing `pause`, `resume`, `seek`, `tell`, `queue` and `unload` operations
 use these same voices and IDs.
+`voiceInfo` takes a voice `id` and reports its current `volume`, `rate`,
+`leftGain` and `rightGain` controls from the native mixer or browser audio graph.
+A missing or released voice returns `error: "voice"`.
 Queued voices report cumulative consumed frames through `tell`, including clips
 discarded after a queue append. Seeking starts a new cursor within the retained
 queue on both native and browser output.

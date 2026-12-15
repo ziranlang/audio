@@ -1900,6 +1900,18 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     result = decoded ? reply(runtime, "{\"seconds\":%.6f}",
                              (double)sound_frames(decoded) / AUDIO_RATE)
                      : zx_utf8(runtime, "{\"error\":\"sound\"}");
+  } else if (is(op, "voiceInfo")) {
+    Voice **at = find(audio, number(field(runtime, request, "id"), -1));
+    if (!at) {
+      result = zx_utf8(runtime, "{\"error\":\"voice\"}");
+    } else {
+      Voice *voice = *at;
+      ZxValue keys[] = {zx_utf8(runtime, "volume"), zx_utf8(runtime, "rate"),
+                        zx_utf8(runtime, "leftGain"), zx_utf8(runtime, "rightGain")};
+      ZxValue values[] = {zx_number(voice->volume), zx_number(voice->rate),
+                          zx_number(voice->left_gain), zx_number(voice->right_gain)};
+      result = zx_json_stringify(runtime, zx_object(runtime, keys, values, 4));
+    }
   } else if (is(op, "voiceState")) {
     Voice **at = find(audio, number(field(runtime, request, "id"), -1));
     if (!at) {
