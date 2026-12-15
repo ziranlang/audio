@@ -14,13 +14,16 @@ export function prepare(host, resources) {
   // Keep this node ahead of master gain. All voices and effect returns feed
   // the same input, including voices that started before registration.
   let mixInput, processor;
+  let mixFailed = false;
   function stopProcessing() {
     if (processor) {
       processor.onaudioprocess = null;
       mixInput.disconnect(processor);
       processor.disconnect();
       processor = undefined;
-      mixInput.connect(master);
+      if (!mixFailed) {
+        mixInput.connect(master);
+      }
     }
   }
 
@@ -29,6 +32,7 @@ export function prepare(host, resources) {
       closed ||
       !context ||
       context.state !== "running" ||
+      mixFailed ||
       processor ||
       typeof callback !== "function"
     ) {
@@ -48,13 +52,26 @@ export function prepare(host, resources) {
       for (let i = 0; i < left.length; i++) {
         block.push(left[i], right[i]);
       }
-      const samples = callback(block);
-      if (
-        samples !== block ||
-        samples.length !== 1 + 2 * left.length ||
-        !samples.every(Number.isFinite)
-      ) {
-        return;
+      let samples;
+      try {
+        samples = callback(block);
+        if (samples !== block || samples.length !== 1 + 2 * left.length) {
+          throw Error("Invalid mixed audio callback output");
+        }
+        for (let i = 1; i < samples.length; i++) {
+          if (
+            !Object.hasOwn(samples, i) ||
+            !Number.isFinite(samples[i]) ||
+            !Number.isFinite(Math.fround(samples[i]))
+          ) {
+            throw Error("Invalid mixed audio sample");
+          }
+        }
+      } catch (error) {
+        mixFailed = true;
+        stopProcessing();
+        input.disconnect();
+        throw error;
       }
       const outLeft = outputBuffer.getChannelData(0);
       const outRight = outputBuffer.getChannelData(1);
@@ -605,12 +622,12 @@ export function prepare(host, resources) {
           }
           context ??= new AudioContext({ sampleRate: rate });
           void context.resume().catch(() => {});
-          return { ready: context.state === "running" };
+          return { ready: !mixFailed && context.state === "running" };
         } catch {
           return { error: "unavailable" };
         }
       case "deviceReady":
-        return { ready: context?.state === "running" };
+        return { ready: !mixFailed && context?.state === "running" };
       case "deviceClose": {
         deviceClosed = true;
         stopCapture();
@@ -622,6 +639,7 @@ export function prepare(host, resources) {
           bus.input = undefined;
         }
         stopProcessing();
+        mixFailed = false;
         mixInput?.disconnect();
         mixInput = undefined;
         master?.disconnect();
@@ -1086,7 +1104,7 @@ export function prepare(host, resources) {
         }
         if (request.length === 1 && request[0] === "mixStop") {
           stopProcessing();
-          return true;
+          return !mixFailed;
         }
       }
       return stage?.(effect, request) ?? false;

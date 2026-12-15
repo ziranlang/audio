@@ -74,7 +74,7 @@ static double zx_audio_pcm_create(const float *samples, size_t frames) {
 typedef void (*zx_audio_mix_callback)(void *, unsigned int);
 static zx_audio_mix_callback zx_audio_processor;
 
-enum { ZX_AUDIO_MIX_POLL = 1, ZX_AUDIO_MIX_EVENT = 2 };
+enum { ZX_AUDIO_MIX_FAILED = -1, ZX_AUDIO_MIX_POLL = 1, ZX_AUDIO_MIX_EVENT = 2 };
 
 static int zx_audio_mix_mode;
 
@@ -112,26 +112,38 @@ static int zx_audio_mix_begin(zx_audio_mix_callback processor) {
   return 1;
 }
 
-static void zx_audio_mix_pump(void) {
+/* Report a failed block exactly once, on the application thread. */
+static int zx_audio_mix_pump(void) {
   for (int i = 0; i < 4 && zx_audio_mix_mode == ZX_AUDIO_MIX_POLL; i++) {
     zx_value service = zxv_value_service("audio");
     zx_value block = zxv_call1(service, zx_list("mixRead"));
     if (!zxv_is_array(block)) {
+      if (!zxv_truth(block)) {
+        zx_audio_mix_mode = ZX_AUDIO_MIX_FAILED;
+        return 0;
+      }
       break;
     }
     zx_value processed = zx_audio_process_mix(block);
-    if (zx_audio_mix_mode == ZX_AUDIO_MIX_POLL) {
-      zxv_call1(service, zx_list("mixWrite", processed));
+    if (zx_audio_mix_mode == ZX_AUDIO_MIX_POLL &&
+        !zxv_truth(zxv_call1(service, zx_list("mixWrite", processed)))) {
+      zxv_call1(service, zx_list("mixFail"));
+      zx_audio_mix_mode = ZX_AUDIO_MIX_FAILED;
+      return 0;
     }
   }
+  return 1;
 }
 
-static void zx_audio_mix_end(void) {
-  if (zx_audio_processor) {
-    zxv_call1(zxv_value_service("audio"), zx_list("mixStop"));
-    zx_audio_mix_mode = 0;
-    zx_audio_processor = NULL;
+static int zx_audio_mix_end(void) {
+  if (!zx_audio_processor) {
+    return 1;
   }
+  zx_value stopped = zxv_call1(zxv_value_service("audio"), zx_list("mixStop"));
+  int reported = zx_audio_mix_mode == ZX_AUDIO_MIX_FAILED;
+  zx_audio_mix_mode = 0;
+  zx_audio_processor = NULL;
+  return reported || zxv_truth(stopped);
 }
 
 #endif

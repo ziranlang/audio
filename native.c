@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -285,6 +286,7 @@ enum { MIX_SLOTS = 4 };
 
 typedef struct {
   uint64_t sequence;
+  struct timespec deadline;
 
   enum { MIX_EMPTY, MIX_PENDING, MIX_TAKEN, MIX_READY } state;
 
@@ -867,15 +869,38 @@ static void process_bus(EffectBus *bus) {
   }
 }
 
-/* The device owns the clock. Give the application four block periods to
- * process a mix. An overdue response is discarded, never played out of order.
- * Only samples and sequence numbers cross the mixer thread boundary. */
+static int outstanding(const MixSlot *slot) {
+  return slot->state == MIX_PENDING || slot->state == MIX_TAKEN;
+}
+
+/* A sink can request several blocks at once when filling its own buffer.
+ * Give each request four block periods, even during a burst. Never overwrite
+ * outstanding input. Real time is the clock used by the condition variable. */
+static void check_mix_deadlines(Audio *audio) {
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  for (int i = 0; i < MIX_SLOTS; i++) {
+    MixSlot *slot = &audio->mix[i];
+    if (outstanding(slot) && (now.tv_sec > slot->deadline.tv_sec ||
+                              (now.tv_sec == slot->deadline.tv_sec &&
+                               now.tv_nsec >= slot->deadline.tv_nsec))) {
+      audio->broken = 1;
+    }
+  }
+}
+
 static void process_mix(Audio *audio, float *block) {
   MixSlot *slot = &audio->mix[audio->sequence % MIX_SLOTS];
   for (size_t i = 0; i < BLOCK_FRAMES * AUDIO_CHANNELS; i++) {
     float input = block[i];
     block[i] = slot->state == MIX_READY ? slot->samples[i] : 0;
     slot->samples[i] = input;
+  }
+  clock_gettime(CLOCK_REALTIME, &slot->deadline);
+  slot->deadline.tv_nsec += 1000000000LL * MIX_SLOTS * BLOCK_FRAMES / AUDIO_RATE;
+  if (slot->deadline.tv_nsec >= 1000000000) {
+    slot->deadline.tv_sec++;
+    slot->deadline.tv_nsec -= 1000000000;
   }
   slot->sequence = ++audio->sequence;
   slot->state = MIX_PENDING;
@@ -884,6 +909,7 @@ static void process_mix(Audio *audio, float *block) {
 static void clear_mix(Audio *audio) {
   audio->processing = 0;
   memset(audio->mix, 0, sizeof audio->mix);
+  pthread_cond_signal(&audio->wake);
 }
 
 static void mix_block(Audio *audio, float *block) {
@@ -926,10 +952,20 @@ static void *mixer(void *state) {
   float block[BLOCK_FRAMES * AUDIO_CHANNELS];
   for (;;) {
     pthread_mutex_lock(&audio->lock);
-    while (!audio->voices && !audio->processing && !audio->closing) {
+    while (!audio->voices && !audio->processing && !audio->closing && !audio->broken) {
       pthread_cond_wait(&audio->wake, &audio->lock);
     }
-    if (audio->closing) {
+    if (audio->processing) {
+      const MixSlot *next = &audio->mix[audio->sequence % MIX_SLOTS];
+      while (outstanding(next) && !audio->broken && !audio->closing) {
+        struct timespec deadline = next->deadline;
+        if (pthread_cond_timedwait(&audio->wake, &audio->lock, &deadline) &&
+            outstanding(next)) {
+          audio->broken = 1;
+        }
+      }
+    }
+    if (audio->closing || audio->broken) {
       pthread_mutex_unlock(&audio->lock);
       return NULL;
     }
@@ -1737,6 +1773,9 @@ static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
   size_t length = request.heap->length;
   ZxValue result = zx_void();
   pthread_mutex_lock(&audio->lock);
+  if (audio->processing) {
+    check_mix_deadlines(audio);
+  }
   if (length == 2 && is(args[0], "mixStart") && args[1].type == ZX_FUNCTION &&
       audio->stream && !audio->broken && !audio->closing && !audio->processing) {
     audio->processing = 1;
@@ -1744,8 +1783,15 @@ static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
     result = zx_number(1);
   } else if (length == 1 && is(args[0], "mixStop")) {
     clear_mix(audio);
+    result = zx_boolean(!audio->broken);
+  } else if (audio->processing && length == 1 && is(args[0], "mixFail")) {
+    audio->broken = 1;
+    pthread_cond_signal(&audio->wake);
     result = zx_boolean(1);
+  } else if (audio->broken) {
+    result = zx_boolean(0);
   } else if (audio->processing && length == 1 && is(args[0], "mixRead")) {
+    result = zx_boolean(1); // Healthy, with no block pending yet.
     MixSlot *next = NULL;
     for (int i = 0; i < MIX_SLOTS; i++) {
       MixSlot *slot = &audio->mix[i];
@@ -1783,6 +1829,7 @@ static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
       }
       if (j == BLOCK_FRAMES * AUDIO_CHANNELS) {
         slot->state = MIX_READY;
+        pthread_cond_signal(&audio->wake);
         result = zx_boolean(1);
       }
       break;
