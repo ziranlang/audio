@@ -20,8 +20,13 @@
 #include <pthread.h>
 #ifdef __ANDROID__
 #include "android_sink.h"
+#include "android.h"
+#include <aaudio/AAudio.h>
+#include <dlfcn.h>
 #elif defined(_WIN32)
 #include "windows_sink.h"
+#include <windows.h>
+#include <mmsystem.h>
 #else
 #include <pulse/error.h>
 #include <pulse/simple.h>
@@ -269,6 +274,7 @@ typedef struct Recorder {
   pthread_mutex_t lock;
   pthread_t thread;
   void *stream; /* pa_simple where the platform provides capture */
+  void *capture_library;
   unsigned char *samples;
   size_t bytes, limit;
   unsigned rate, bits, channels;
@@ -294,6 +300,9 @@ typedef struct {
   AudioUploads uploads;
   EffectBus *effects;
   Recorder recorder;
+#ifdef __ANDROID__
+  void *microphone_permission;
+#endif
   double listener_pos[3], listener_vel[3], listener_fwd[3], listener_up[3];
   double doppler;
   int distance_model;
@@ -1036,16 +1045,133 @@ static int record_start(Audio *audio, unsigned rate, unsigned bits, unsigned cha
   return 1;
 }
 
-#else
+#elif defined(__ANDROID__)
 
-static int record_start(Audio *audio, unsigned rate, unsigned bits, unsigned channels,
-                        size_t frames) {
-  (void)audio, (void)rate, (void)bits, (void)channels, (void)frames;
-  return 0;
+static aaudio_data_callback_result_t capture_android(AAudioStream *stream, void *state,
+                                                     void *data, int32_t frames) {
+  (void)stream;
+  Recorder *rec = state;
+  pthread_mutex_lock(&rec->lock);
+  size_t bytes = (size_t)frames * rec->channels * 2;
+  if (bytes > rec->limit - rec->bytes) bytes = rec->limit - rec->bytes;
+  if (rec->recording) {
+    memcpy(rec->samples + rec->bytes, data, bytes);
+    rec->bytes += bytes;
+  }
+  int active = rec->recording && rec->bytes < rec->limit;
+  if (!active) rec->recording = 0;
+  pthread_mutex_unlock(&rec->lock);
+  return active ? AAUDIO_CALLBACK_RESULT_CONTINUE : AAUDIO_CALLBACK_RESULT_STOP;
 }
 
 static void record_stop(Audio *audio) {
-  (void)audio;
+  Recorder *rec = &audio->recorder;
+  pthread_mutex_lock(&rec->lock);
+  rec->recording = 0;
+  pthread_mutex_unlock(&rec->lock);
+  if (rec->stream && rec->capture_library) {
+    aaudio_result_t (*stop)(AAudioStream *) = dlsym(rec->capture_library, "AAudioStream_requestStop");
+    aaudio_result_t (*close)(AAudioStream *) = dlsym(rec->capture_library, "AAudioStream_close");
+    if (stop) stop(rec->stream);
+    if (close) close(rec->stream);
+  }
+  rec->stream = NULL;
+  if (rec->capture_library) dlclose(rec->capture_library);
+  rec->capture_library = NULL;
+}
+
+static int record_start(Audio *audio, unsigned rate, unsigned bits, unsigned channels,
+                        size_t frames) {
+  Recorder *rec = &audio->recorder;
+  record_stop(audio);
+  if (bits != 16) return 0;
+  void *library = dlopen("libaaudio.so", RTLD_NOW | RTLD_LOCAL);
+  if (!library) return 0;
+  aaudio_result_t (*create)(AAudioStreamBuilder **) = dlsym(library, "AAudio_createStreamBuilder");
+  void (*direction)(AAudioStreamBuilder *, aaudio_direction_t) = dlsym(library, "AAudioStreamBuilder_setDirection");
+  void (*set_rate)(AAudioStreamBuilder *, int32_t) = dlsym(library, "AAudioStreamBuilder_setSampleRate");
+  void (*set_channels)(AAudioStreamBuilder *, int32_t) = dlsym(library, "AAudioStreamBuilder_setChannelCount");
+  void (*format)(AAudioStreamBuilder *, aaudio_format_t) = dlsym(library, "AAudioStreamBuilder_setFormat");
+  void (*callback)(AAudioStreamBuilder *, AAudioStream_dataCallback, void *) = dlsym(library, "AAudioStreamBuilder_setDataCallback");
+  aaudio_result_t (*open)(AAudioStreamBuilder *, AAudioStream **) = dlsym(library, "AAudioStreamBuilder_openStream");
+  aaudio_result_t (*start_input)(AAudioStream *) = dlsym(library, "AAudioStream_requestStart");
+  aaudio_result_t (*delete_builder)(AAudioStreamBuilder *) = dlsym(library, "AAudioStreamBuilder_delete");
+  int32_t (*get_rate)(AAudioStream *) = dlsym(library, "AAudioStream_getSampleRate");
+  int32_t (*get_channels)(AAudioStream *) = dlsym(library, "AAudioStream_getChannelCount");
+  if (!create || !direction || !set_rate || !set_channels || !format || !callback || !open || !start_input || !delete_builder || !get_rate || !get_channels) {
+    dlclose(library); return 0;
+  }
+  rec->capture_library = library;
+  rec->bytes = 0;
+  rec->limit = frames * channels * 2;
+  unsigned char *samples = realloc(rec->samples, rec->limit);
+  if (!samples) { record_stop(audio); return 0; }
+  rec->samples = samples;
+  rec->rate = rate; rec->bits = bits; rec->channels = channels;
+  AAudioStreamBuilder *builder = NULL;
+  if (create(&builder) != AAUDIO_OK) { record_stop(audio); return 0; }
+  direction(builder, AAUDIO_DIRECTION_INPUT);
+  set_rate(builder, (int32_t)rate);
+  set_channels(builder, (int32_t)channels);
+  format(builder, AAUDIO_FORMAT_PCM_I16);
+  callback(builder, capture_android, rec);
+  AAudioStream *input = NULL;
+  aaudio_result_t result = open(builder, &input);
+  delete_builder(builder);
+  rec->stream = input;
+  if (result != AAUDIO_OK || !input || get_rate(input) != (int32_t)rate || get_channels(input) != (int32_t)channels) {
+    record_stop(audio); return 0;
+  }
+  rec->recording = 1;
+  if (start_input(input) != AAUDIO_OK) { record_stop(audio); return 0; }
+  return 1;
+}
+
+#else
+
+typedef struct { HWAVEIN input; WAVEHDR header; } WindowsCapture;
+static void record_stop(Audio *audio) {
+  Recorder *rec = &audio->recorder;
+  WindowsCapture *capture = rec->stream;
+  if (!capture) return;
+  waveInStop(capture->input);
+  waveInReset(capture->input);
+  pthread_mutex_lock(&rec->lock);
+  rec->bytes = capture->header.dwBytesRecorded;
+  rec->recording = 0;
+  pthread_mutex_unlock(&rec->lock);
+  waveInUnprepareHeader(capture->input, &capture->header, sizeof capture->header);
+  waveInClose(capture->input);
+  free(capture);
+  rec->stream = NULL;
+}
+
+static int record_start(Audio *audio, unsigned rate, unsigned bits, unsigned channels,
+                        size_t frames) {
+  Recorder *rec = &audio->recorder;
+  record_stop(audio);
+  rec->bytes = 0;
+  rec->limit = frames * channels * (bits / 8);
+  unsigned char *samples = realloc(rec->samples, rec->limit);
+  if (!samples) return 0;
+  rec->samples = samples;
+  WindowsCapture *capture = calloc(1, sizeof *capture);
+  if (!capture) return 0;
+  WAVEFORMATEX format = {0};
+  format.wFormatTag = WAVE_FORMAT_PCM;
+  format.nChannels = channels; format.nSamplesPerSec = rate;
+  format.wBitsPerSample = bits; format.nBlockAlign = channels * (bits / 8);
+  format.nAvgBytesPerSec = rate * format.nBlockAlign;
+  if (waveInOpen(&capture->input, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(capture); return 0; }
+  capture->header.lpData = (LPSTR)rec->samples;
+  capture->header.dwBufferLength = (DWORD)rec->limit;
+  rec->stream = capture;
+  rec->rate = rate; rec->bits = bits; rec->channels = channels;
+  if (waveInPrepareHeader(capture->input, &capture->header, sizeof capture->header) != MMSYSERR_NOERROR ||
+      waveInAddBuffer(capture->input, &capture->header, sizeof capture->header) != MMSYSERR_NOERROR ||
+      waveInStart(capture->input) != MMSYSERR_NOERROR) { record_stop(audio); return 0; }
+  rec->recording = 1;
+  return 1;
 }
 
 #endif
@@ -1925,6 +2051,12 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
 #else
     result = zx_utf8(runtime, "{\"devices\":[\"default\"]}");
 #endif
+  } else if (is(op, "recordPermission")) {
+#ifdef __ANDROID__
+    result = zx_java_call(runtime, audio->microphone_permission, zx_utf8(runtime, "permission"));
+#else
+    result = zx_utf8(runtime, "{\"granted\":true}");
+#endif
   } else if (is(op, "recordStart")) {
     double rate = number(field(runtime, request, "rate"), 0);
     double bits = number(field(runtime, request, "bits"), 0);
@@ -1942,6 +2074,8 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     } else {
       result = zx_utf8(runtime, "{\"recording\":true}");
     }
+  } else if (is(op, "recordPause")) {
+    record_stop(audio);
   } else if (is(op, "recordStop")) {
     record_stop(audio);
     free(audio->recorder.samples);
@@ -1949,6 +2083,17 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     audio->recorder.bytes = 0;
     audio->recorder.limit = 0;
   } else if (is(op, "recordState")) {
+#ifdef _WIN32
+    WindowsCapture *capture = audio->recorder.stream;
+    if (capture) {
+      MMTIME position = {.wType = TIME_BYTES};
+      if (waveInGetPosition(capture->input, &position, sizeof position) == MMSYSERR_NOERROR && position.wType == TIME_BYTES) {
+        pthread_mutex_lock(&audio->recorder.lock);
+        audio->recorder.bytes = position.u.cb > audio->recorder.limit ? audio->recorder.limit : position.u.cb;
+        pthread_mutex_unlock(&audio->recorder.lock);
+      }
+    }
+#endif
     pthread_mutex_lock(&audio->recorder.lock);
     int recording = audio->recorder.recording;
     size_t width = audio->recorder.channels * (audio->recorder.bits / 8);
@@ -2078,6 +2223,9 @@ static void dispose(void *state) {
   }
   free(audio->recorder.samples);
   pthread_mutex_destroy(&audio->recorder.lock);
+#ifdef __ANDROID__
+  zx_java_dispose(audio->microphone_permission);
+#endif
   pthread_mutex_destroy(&audio->lock);
   pthread_cond_destroy(&audio->wake);
   audio_upload_dispose(&audio->uploads);
@@ -2091,6 +2239,9 @@ void zx_audio_prepare(ZxRuntime *runtime, void *platform) {
     zx_error("cannot allocate audio state");
   }
   audio->runtime = runtime;
+#ifdef __ANDROID__
+  audio->microphone_permission = zx_java_window_service(platform, "com/ziran/modules/MicrophonePermission");
+#endif
   audio->uploads.next = AUDIO_LOAD_ID_MIN - 1;
   audio->doppler = 1;
   audio->distance_model = DISTANCE_INVERSE_CLAMPED;

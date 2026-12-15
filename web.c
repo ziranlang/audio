@@ -336,7 +336,7 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
       "voiceState", "pauseAll",      "activeCount",   "seek",          "tell",
       "listener",   "listenerState", "distanceModel", "effectDefine",  "effectRemove",
       "effectInfo", "effectList",    "effectSupport", "devices",       "recordStart",
-      "recordStop", "recordState",   "recordData",    "recordConsume", NULL};
+      "recordStop", "recordState",   "recordData",    "recordConsume", "recordPause", "recordPermission", NULL};
   for (int i = 0; extra[i]; i++) {
     if (is(operation, extra[i])) {
       return request;

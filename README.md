@@ -1,5 +1,15 @@
 # Audio
 
+`ziran/audio/recorder` exports `record()` for a bounded microphone clip: mono
+16 kHz signed 16-bit PCM, at most 60 seconds. Poll `state()` while browser or
+Android microphone permission is pending. `finish()` closes capture while
+retaining samples; `read(first, count)` returns up to 4096 samples. `cancel()`
+closes capture and discards the buffer. One recording belongs to the audio
+service at a time. Linux uses PulseAudio, Android uses AAudio (API 26+), Windows
+uses waveIn, and browsers use their microphone and Web Audio APIs. Android hosts
+must declare `android.permission.RECORD_AUDIO`; the module requests it on first
+use. Browser capture requires a secure origin and a user interaction.
+
 Sound playback. Import an Opus (`.opus`), Ogg Vorbis (`.ogg`), or WAV (`.wav`)
 file and play it:
 

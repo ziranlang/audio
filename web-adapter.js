@@ -418,6 +418,7 @@ export function prepare(host, resources) {
     const current = capture;
     capture = undefined;
     if (current) {
+      current.cancelled = true;
       current.processor?.disconnect();
       current.source?.disconnect();
       for (const track of current.stream?.getTracks() ?? []) {
@@ -436,7 +437,7 @@ export function prepare(host, resources) {
           noiseSuppression: false
         }
       });
-      if (capture !== state || closed) {
+      if (capture !== state || state.cancelled || closed) {
         for (const track of stream.getTracks()) {
           track.stop();
         }
@@ -451,6 +452,7 @@ export function prepare(host, resources) {
       ));
       let next = 0;
       processor.onaudioprocess = (event) => {
+        if (state.cancelled) return;
         const input = event.inputBuffer;
         const channels = Array.from({ length: state.channels }, (_, i) =>
           input.getChannelData(i)
@@ -470,6 +472,11 @@ export function prepare(host, resources) {
           state.frames++;
         }
         next = Math.max(0, next - input.length);
+        if (state.frames >= state.limit) {
+          stopCapture();
+          state.recording = false;
+          capture = state;
+        }
       };
       state.source.connect(processor);
       processor.connect(context.destination);
@@ -486,6 +493,8 @@ export function prepare(host, resources) {
     switch (q.op) {
       case "devices":
         return { devices: deviceNames };
+      case "recordPermission":
+        return { granted: true };
       case "recordStart": {
         if (!context || !navigator.mediaDevices?.getUserMedia || !deviceNames.length) {
           return { error: "unavailable" };
@@ -517,6 +526,16 @@ export function prepare(host, resources) {
         };
         void startCapture(capture);
         return { pending: true };
+      }
+      case "recordPause": {
+        const state = capture;
+        stopCapture();
+        if (state) {
+          state.recording = false;
+          state.pending = false;
+          capture = state;
+        }
+        return {};
       }
       case "recordStop":
         stopCapture();

@@ -3,9 +3,18 @@
   "name": "ziran/audio",
   "license": "BSD-3-Clause",
   "description": "Mix sounds and stream WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus.",
-  "entries": { "audio": { "source": "audio.ts", "kind": "library" } },
+  "entries": {
+    "audio": {
+      "source": "audio.ts",
+      "kind": "library"
+    },
+    "recorder": {
+      "source": "recorder.ts",
+      "kind": "library"
+    }
+  },
   "dependencies": {
-    "ziran/files": "1cc92c4d589d38db5cb8877e7147389dfcbadc55"
+    "ziran/files": "latest"
   },
   "hosts": {
     "service": "service.json",
@@ -26,8 +35,11 @@
       "windows_sink.h",
       "web.c",
       "web-playback.c",
-      "web-playback.h"
+      "web-playback.h",
+      "java/MicrophonePermission.java"
     ]
   },
-  "assets": ["LICENSE"]
+  "assets": [
+    "LICENSE"
+  ]
 }
