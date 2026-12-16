@@ -1,5 +1,8 @@
 # Audio
 
+`recordingState()` in `ziran/audio/recorder` reads the current stream status
+and sample count without requesting permission or starting a recording.
+
 `ziran/audio/recorder` exports `record()` for a bounded microphone clip: mono
 16 kHz signed 16-bit PCM, at most 60 seconds. Poll `state()` while browser or
 Android microphone permission is pending. `finish()` closes capture while
