@@ -586,7 +586,7 @@ static int mix_voice(Audio *audio, Voice *voice, float *block) {
   size_t done = 0;
   while (done < BLOCK_FRAMES) {
     if (voice->part >= voice->part_count) {
-      return voice->queue && !voice->part_count ? 0 : 1;
+      return voice->queue ? 0 : 1;
     }
     Part *part = &voice->parts[voice->part];
     if (voice->position >= (double)part->frames) {
@@ -947,12 +947,29 @@ static void mix_block(Audio *audio, float *block) {
   }
 }
 
+/* Retained paused voices and drained streaming queues are resumable state,
+   not work. Explicit sample processing still needs its normal cadence. */
+static int audio_work_pending(const Audio *audio) {
+  if (audio->processing) {
+    return 1;
+  }
+  for (const Voice *voice = audio->voices; voice; voice = voice->next) {
+    if (!voice->paused && !(voice->queue && voice->part >= voice->part_count)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void *mixer(void *state) {
   Audio *audio = state;
   float block[BLOCK_FRAMES * AUDIO_CHANNELS];
   for (;;) {
     pthread_mutex_lock(&audio->lock);
-    while (!audio->voices && !audio->processing && !audio->closing && !audio->broken) {
+    while (!audio_work_pending(audio) && !audio->closing && !audio->broken) {
+#ifdef __ANDROID__
+      sink_idle(audio->stream);
+#endif
       pthread_cond_wait(&audio->wake, &audio->lock);
     }
     if (audio->processing) {
@@ -2028,6 +2045,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     Voice **at = find(audio, number(field(runtime, request, "id"), -1));
     if (at) {
       (*at)->paused = is(op, "pause");
+      pthread_cond_signal(&audio->wake);
     }
   } else if (is(op, "stopAll")) {
     while (audio->voices) {

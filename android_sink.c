@@ -29,6 +29,9 @@ typedef void (*SetErrorCallback)(AAudioStreamBuilder *, AAudioStream_errorCallba
 typedef int32_t (*OpenStream)(AAudioStreamBuilder *, AAudioStream **);
 typedef int32_t (*RequestStart)(AAudioStream *);
 typedef int32_t (*RequestStop)(AAudioStream *);
+typedef aaudio_stream_state_t (*GetState)(AAudioStream *);
+typedef aaudio_result_t (*WaitState)(AAudioStream *, aaudio_stream_state_t,
+                                     aaudio_stream_state_t *, int64_t);
 typedef int32_t (*CloseStream)(AAudioStream *);
 typedef int32_t (*DeleteBuilder)(AAudioStreamBuilder *);
 typedef const char *(*ResultText)(int32_t);
@@ -39,7 +42,7 @@ struct Sink {
   float ring[RING_FLOATS];
   size_t read_at, write_at, queued;
   AAudioStream *stream;
-  int broken;
+  int broken, running, idle;
 };
 
 static void enter(Sink *sink) {
@@ -69,8 +72,14 @@ static aaudio_data_callback_result_t drain(AAudioStream *stream, void *state,
   for (size_t i = give; i < want; i++) {
     data[i] = 0;
   }
+  /* Stop one callback after the final samples, only for explicit mixer idle.
+     Producer underruns must keep requested audio running. */
+  int stop = sink->idle && !give;
+  if (stop) {
+    sink->running = 0;
+  }
   leave(sink);
-  return AAUDIO_CALLBACK_RESULT_CONTINUE;
+  return stop ? AAUDIO_CALLBACK_RESULT_STOP : AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
 static void disconnected(AAudioStream *stream, void *state, aaudio_result_t error) {
@@ -94,6 +103,8 @@ static struct {
   OpenStream open;
   RequestStart start;
   RequestStop stop;
+  GetState state;
+  WaitState wait;
   CloseStream close;
   DeleteBuilder delete_builder;
   ResultText text;
@@ -122,6 +133,8 @@ static int resolve(void) {
       {"AAudioStreamBuilder_openStream", (void **)&aaudio.open},
       {"AAudioStream_requestStart", (void **)&aaudio.start},
       {"AAudioStream_requestStop", (void **)&aaudio.stop},
+      {"AAudioStream_getState", (void **)&aaudio.state},
+      {"AAudioStream_waitForStateChange", (void **)&aaudio.wait},
       {"AAudioStream_close", (void **)&aaudio.close},
       {"AAudioStreamBuilder_delete", (void **)&aaudio.delete_builder},
       {"AAudio_convertResultToText", (void **)&aaudio.text},
@@ -168,12 +181,8 @@ int sink_open(Sink **out, const char **problem) {
   if (builder) {
     aaudio.delete_builder(builder);
   }
-  // requestStart is asynchronous. The mixer can fill the ring while the
-  // device starts, and the error callback reports a later disconnection.
-  if (result == AAUDIO_OK) {
-    sink->stream = stream;
-    result = aaudio.start(stream);
-  }
+  // Opening a paused or empty voice must not start realtime callbacks.
+  sink->stream = stream;
   if (result != AAUDIO_OK) {
     if (stream) {
       aaudio.close(stream);
@@ -188,6 +197,31 @@ int sink_open(Sink **out, const char **problem) {
   }
   *out = sink;
   return 1;
+}
+
+/* Only the mixer writes/restarts; close follows its join. The callback can
+   still be returning STOP while Android reports STARTED. Never wait under
+   the callback mutex or requestStart until STOPPED is observed. */
+static int restart(Sink *sink) {
+  aaudio_stream_state_t state = aaudio.state(sink->stream);
+  while (state != AAUDIO_STREAM_STATE_OPEN && state != AAUDIO_STREAM_STATE_STOPPED) {
+    if (state != AAUDIO_STREAM_STATE_STARTED && state != AAUDIO_STREAM_STATE_STARTING &&
+        state != AAUDIO_STREAM_STATE_STOPPING) {
+      return 0;
+    }
+    aaudio_stream_state_t next;
+    if (aaudio.wait(sink->stream, state, &next, 1000000000) != AAUDIO_OK) {
+      return 0;
+    }
+    state = next;
+  }
+  return aaudio.start(sink->stream) == AAUDIO_OK;
+}
+
+void sink_idle(Sink *sink) {
+  enter(sink);
+  sink->idle = 1;
+  leave(sink);
 }
 
 int sink_write(Sink *sink, const float *block, size_t floats) {
@@ -211,7 +245,16 @@ int sink_write(Sink *sink, const float *block, size_t floats) {
     sink->write_at = sink->write_at + 1 == RING_FLOATS ? 0 : sink->write_at + 1;
   }
   sink->queued += floats;
+  sink->idle = 0;
+  int start = !sink->running;
+  sink->running = 1;
   leave(sink);
+  if (start && !restart(sink)) {
+    enter(sink);
+    sink->broken = 1;
+    leave(sink);
+    return 0;
+  }
   return 1;
 }
 

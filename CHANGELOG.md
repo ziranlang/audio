@@ -2,4 +2,7 @@
 
 ## [Unreleased]
 
+- Let the mixer sleep when voices pause or queues drain. Restart Android audio callbacks when new samples arrive.
+- Keep an empty queue available for refill while another voice plays. Release it on explicit stop.
+
 - Pin Files to the latest committed sibling revision.

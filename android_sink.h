@@ -17,7 +17,10 @@ int sink_open(Sink **out, const char **problem);
 /* Writes one interleaved block; blocks while the ring is full. */
 int sink_write(Sink *sink, const float *block, size_t floats);
 
-/* Drains what is queued, stops and frees the stream. */
+/* Let queued samples drain, then park callbacks until the next write. */
+void sink_idle(Sink *sink);
+
+/* Stops and frees the stream after the mixer has joined. */
 void sink_close(Sink *sink);
 
 /* Nonzero after the stream disconnected or the device never had AAudio. */
