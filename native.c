@@ -14,7 +14,7 @@
 
 #include "reader-native.h"
 #include "services.h"
-#include "zx/json.h"
+#include "wire.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -1861,8 +1861,11 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   if (input.type != ZX_STRING || input.heap->length > 65536) {
     return zx_utf8(runtime, "{\"error\":\"request\"}");
   }
-  ZxValue parsed = zx_json_parse(runtime, input, 1);
-  ZxValue request = field(runtime, parsed, "value");
+  ZiranJsonHostResult parsed = ziran_json_host_read(runtime, input);
+  if (parsed.error) {
+    return zx_utf8(runtime, "{\"error\":\"request\"}");
+  }
+  ZxValue request = parsed.value;
   ZxValue op = field(runtime, request, "op");
   ZxValue result = zx_utf8(runtime, "{}");
 
@@ -2076,7 +2079,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
                         zx_utf8(runtime, "leftGain"), zx_utf8(runtime, "rightGain")};
       ZxValue values[] = {zx_number(voice->volume), zx_number(voice->rate),
                           zx_number(voice->left_gain), zx_number(voice->right_gain)};
-      result = zx_json_stringify(runtime, zx_object(runtime, keys, values, 4));
+      result = audio_wire(runtime, zx_object(runtime, keys, values, 4));
     }
   } else if (is(op, "voiceState")) {
     Voice **at = find(audio, number(field(runtime, request, "id"), -1));
@@ -2206,7 +2209,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     ZxValue list = zx_array(runtime, used ? ids : NULL, used);
     ZxValue key = zx_utf8(runtime, "ids");
     ZxValue object = zx_object(runtime, &key, &list, 1);
-    result = zx_json_stringify(runtime, object);
+    result = audio_wire(runtime, object);
   } else if (is(op, "activeCount")) {
     size_t count = 0;
     for (Voice *voice = audio->voices; voice; voice = voice->next) {
@@ -2248,7 +2251,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     values[used++] = zx_utf8(runtime, distance_names[audio->distance_model]);
     keys[used] = zx_utf8(runtime, names[used]);
     values[used++] = zx_number(audio->doppler);
-    result = zx_json_stringify(runtime, zx_object(runtime, keys, values, used));
+    result = audio_wire(runtime, zx_object(runtime, keys, values, used));
   } else if (is(op, "distanceModel")) {
     ZxValue model = field(runtime, request, "model");
     int found = -1;
@@ -2369,7 +2372,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
                                            : zx_number(raw);
         used++;
       }
-      result = zx_json_stringify(runtime, zx_object(runtime, keys, values, used));
+      result = audio_wire(runtime, zx_object(runtime, keys, values, used));
     }
   } else if (is(op, "effectList")) {
     size_t count = 0;
@@ -2384,7 +2387,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     ZxValue list = zx_array(runtime, used ? names : NULL, used);
     ZxValue key = zx_utf8(runtime, "effects");
     ZxValue object = zx_object(runtime, &key, &list, 1);
-    result = zx_json_stringify(runtime, object);
+    result = audio_wire(runtime, object);
   } else if (is(op, "effectSupport")) {
     char text[64];
     snprintf(text, sizeof text, "{\"supported\":true,\"scene\":%d,\"source\":%d}",
@@ -2504,7 +2507,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
       ZxValue list = zx_array(runtime, used ? items : NULL, used);
       ZxValue keys[2] = {zx_utf8(runtime, "frames"), zx_utf8(runtime, "data")};
       ZxValue values[2] = {zx_number((double)frames), list};
-      result = zx_json_stringify(runtime, zx_object(runtime, keys, values, 2));
+      result = audio_wire(runtime, zx_object(runtime, keys, values, 2));
     }
   } else {
     result = zx_utf8(runtime, "{\"error\":\"request\"}");

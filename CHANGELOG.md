@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Use the JSON module's raw-data codec for native and web audio messages.
 - Pin `files a339c98d`.
 
 - Pin `files 3e8157f0`.

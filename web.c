@@ -1,5 +1,5 @@
 #include "protocol.h"
-#include "zx/json.h"
+#include "wire.h"
 #include "upload.h"
 #include "reader-native.h"
 #include "web-playback.h"
@@ -253,7 +253,11 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
   if (input.type != ZX_STRING || input.heap->length > 65536) {
     return error(runtime, "request");
   }
-  ZxValue request = field(runtime, zx_json_parse(runtime, input, 1), "value");
+  ZiranJsonHostResult parsed = ziran_json_host_read(runtime, input);
+  if (parsed.error) {
+    return error(runtime, "request");
+  }
+  ZxValue request = parsed.value;
   ZxValue operation = field(runtime, request, "op");
   AudioUploads *uploads = &state->uploads;
   if (is(operation, "loadBegin")) {
@@ -639,7 +643,7 @@ static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue
   if (is(op, "play")) {
     if (state->next_voice == AUDIO_WEB_MAX_ID ||
         !activate(state, host, plan, ++state->next_voice,
-                  zx_truth(field(r, zx_json_parse(r, request, 0), "paused")), -1)) {
+                  zx_truth(field(r, audio_read_reply(r, request), "paused")), -1)) {
       return error(r, "unavailable");
     }
     return result(r, "id", zx_number(state->next_voice));
@@ -754,7 +758,7 @@ static ZxValue dispatch(WebState *state, WebAudio host, ZxValue request, ZxValue
   }
   ZxValue data =
       zx_call(r, host.callback, (ZxValue[]){zx_utf8(r, "mixer"), request}, 2);
-  return data.type == ZX_STRING ? zx_json_parse(r, data, 0) : error(r, "unavailable");
+  return data.type == ZX_STRING ? audio_read_reply(r, data) : error(r, "unavailable");
 }
 
 static ZxValue command(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
@@ -778,7 +782,7 @@ static ZxValue command(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t c
   }
   scan_resources(state, host, args[1]);
   ZxValue plan = validate(r, state, args[2]);
-  return zx_json_stringify(r, dispatch(state, host, args[2], plan));
+  return audio_wire(r, dispatch(state, host, args[2], plan));
 }
 
 static ZxValue stage(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {

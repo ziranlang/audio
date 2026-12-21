@@ -1,4 +1,4 @@
-#include "zx/json.h"
+#include "wire.h"
 #include "upload.h"
 
 #ifdef __EMSCRIPTEN__
@@ -21,12 +21,21 @@ static int is_true(ZxValue value) {
 
 static ZxValue call(ZxRuntime *r, ZxValue transport, const ZxValue *keys,
                     const ZxValue *values, size_t count) {
-  ZxValue wire = zx_json_stringify(r, zx_object(r, keys, values, count));
+  ZiranJsonHostResult encoded =
+      ziran_json_host_write(r, zx_object(r, keys, values, count));
+  if (encoded.error) {
+    return zx_void();
+  }
+  ZxValue wire = encoded.value;
   ZxValue reply = zx_call(r, transport, &wire, 1);
   if (reply.type != ZX_STRING) {
     return zx_void();
   }
-  ZxValue result = field(r, zx_json_parse(r, reply, 1), "value");
+  ZiranJsonHostResult parsed = ziran_json_host_read(r, reply);
+  if (parsed.error) {
+    return zx_void();
+  }
+  ZxValue result = parsed.value;
   if ((result.type == ZX_OBJECT || result.type == ZX_ARRAY) &&
       field(r, result, "error").type == ZX_VOID) {
     return result;
