@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Pin `files a339c98d`.
+
 - Pin `files 3e8157f0`.
 
 - Let the mixer sleep when voices pause or queues drain. Restart Android audio callbacks when new samples arrive.
