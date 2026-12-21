@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Fix Android 9 playing only the first sound of a process. The stream callback
+  no longer returns STOP, which that release disables for good; the mixer stops
+  an idle stream once it has drained and starts it for the next sound.
+
 - Read audio handles and playback options from native ZX records. Verify both
   resource and loaded sound handles, volume, looping and invalid values.
 

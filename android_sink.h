@@ -17,8 +17,9 @@ int sink_open(Sink **out, const char **problem);
 /* Writes one interleaved block; blocks while the ring is full. */
 int sink_write(Sink *sink, const float *block, size_t floats);
 
-/* Let queued samples drain, then park callbacks until the next write. */
-void sink_idle(Sink *sink);
+/* Stop the stream of an idle mixer so callbacks sleep until the next write.
+   Returns 0 while queued samples are still draining; ask again shortly. */
+int sink_park(Sink *sink);
 
 /* Stops and frees the stream after the mixer has joined. */
 void sink_close(Sink *sink);

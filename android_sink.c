@@ -42,7 +42,7 @@ struct Sink {
   float ring[RING_FLOATS];
   size_t read_at, write_at, queued;
   AAudioStream *stream;
-  int broken, running, idle;
+  int broken, running;
 };
 
 static void enter(Sink *sink) {
@@ -55,7 +55,9 @@ static void leave(Sink *sink) {
 }
 
 /* The stream thread: drain the ring, silence any underrun. Never blocks or
-   allocates, so it is safe for the realtime audio path. */
+   allocates, so it is safe for the realtime audio path. It always continues:
+   some Android releases (9 among them) disable a callback that returns STOP
+   and leave the stream STARTED for good, so only the mixer parks it. */
 static aaudio_data_callback_result_t drain(AAudioStream *stream, void *state,
                                            void *audio, int32_t frames) {
   (void)stream;
@@ -72,14 +74,8 @@ static aaudio_data_callback_result_t drain(AAudioStream *stream, void *state,
   for (size_t i = give; i < want; i++) {
     data[i] = 0;
   }
-  /* Stop one callback after the final samples, only for explicit mixer idle.
-     Producer underruns must keep requested audio running. */
-  int stop = sink->idle && !give;
-  if (stop) {
-    sink->running = 0;
-  }
   leave(sink);
-  return stop ? AAUDIO_CALLBACK_RESULT_STOP : AAUDIO_CALLBACK_RESULT_CONTINUE;
+  return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
 static void disconnected(AAudioStream *stream, void *state, aaudio_result_t error) {
@@ -199,9 +195,9 @@ int sink_open(Sink **out, const char **problem) {
   return 1;
 }
 
-/* Only the mixer writes/restarts; close follows its join. The callback can
-   still be returning STOP while Android reports STARTED. Never wait under
-   the callback mutex or requestStart until STOPPED is observed. */
+/* Only the mixer writes, parks and restarts; close follows its join. A parked
+   stream may still be STOPPING. Never wait under the callback mutex or
+   requestStart until STOPPED is observed. */
 static int restart(Sink *sink) {
   aaudio_stream_state_t state = aaudio.state(sink->stream);
   while (state != AAUDIO_STREAM_STATE_OPEN && state != AAUDIO_STREAM_STATE_STOPPED) {
@@ -218,10 +214,21 @@ static int restart(Sink *sink) {
   return aaudio.start(sink->stream) == AAUDIO_OK;
 }
 
-void sink_idle(Sink *sink) {
+int sink_park(Sink *sink) {
   enter(sink);
-  sink->idle = 1;
+  int draining = !sink->broken && sink->queued > 0;
+  int stop = !sink->broken && !draining && sink->running;
+  if (stop) {
+    sink->running = 0;
+  }
   leave(sink);
+  /* requestStop plays out what the callback already handed to Android. */
+  if (stop && aaudio.stop(sink->stream) != AAUDIO_OK) {
+    enter(sink);
+    sink->broken = 1;
+    leave(sink);
+  }
+  return !draining;
 }
 
 int sink_write(Sink *sink, const float *block, size_t floats) {
@@ -245,7 +252,6 @@ int sink_write(Sink *sink, const float *block, size_t floats) {
     sink->write_at = sink->write_at + 1 == RING_FLOATS ? 0 : sink->write_at + 1;
   }
   sink->queued += floats;
-  sink->idle = 0;
   int start = !sink->running;
   sink->running = 1;
   leave(sink);

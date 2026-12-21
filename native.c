@@ -968,7 +968,17 @@ static void *mixer(void *state) {
     pthread_mutex_lock(&audio->lock);
     while (!audio_work_pending(audio) && !audio->closing && !audio->broken) {
 #ifdef __ANDROID__
-      sink_idle(audio->stream);
+      if (!sink_park(audio->stream)) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 10000000;
+        if (until.tv_nsec >= 1000000000) {
+          until.tv_sec++;
+          until.tv_nsec -= 1000000000;
+        }
+        pthread_cond_timedwait(&audio->wake, &audio->lock, &until);
+        continue;
+      }
 #endif
       pthread_cond_wait(&audio->wake, &audio->lock);
     }
