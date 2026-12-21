@@ -6,9 +6,7 @@ void zx_audio_web_register(ZxRuntime *runtime);
 #endif
 
 static ZxValue field(ZxRuntime *r, ZxValue object, const char *key) {
-  return object.type == ZX_OBJECT || object.type == ZX_TABLE
-             ? zx_get(r, object, zx_utf8(r, key))
-             : zx_void();
+  return object.type == ZX_OBJECT ? zx_get(r, object, zx_utf8(r, key)) : zx_void();
 }
 
 static ZxValue number_default(ZxValue value, double fallback) {

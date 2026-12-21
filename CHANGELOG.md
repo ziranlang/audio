@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Read audio handles and playback options from native ZX records. Verify both
+  resource and loaded sound handles, volume, looping and invalid values.
+
 - Use the JSON module's raw-data codec for native and web audio messages.
 - Pin `files a339c98d`.
 
