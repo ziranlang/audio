@@ -1,5 +1,5 @@
 import type { Resource } from "ziran";
-import type { FileReader } from "../files/workspace";
+import type { FileReader } from "ziran/files/workspace";
 import { native, service } from "ziran";
 
 /*
