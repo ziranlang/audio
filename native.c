@@ -15,6 +15,7 @@
 #include "reader-native.h"
 #include "services.h"
 #include "wire.h"
+#include "numeric_text.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -1507,9 +1508,12 @@ static Voice **find(Audio *audio, double id) {
   return NULL;
 }
 
+/* JSON uses a decimal point in every locale. */
 static ZxValue reply(ZxRuntime *runtime, const char *format, double value) {
   char text[96];
+  NumericLocale locale = numeric_locale_enter();
   snprintf(text, sizeof text, format, value);
+  numeric_locale_leave(locale);
   return zx_utf8(runtime, text);
 }
 

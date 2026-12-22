@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Report volume and duration correctly on systems with a decimal comma.
 - Import `ziran/files` by package name, so apps with locked packages and no
   local links build.
 - Fix Android 9 playing only the first sound of a process. The stream callback
