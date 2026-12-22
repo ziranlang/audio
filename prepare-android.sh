@@ -114,6 +114,10 @@ for abi in ${ZIRAN_ANDROID_ABIS:-armeabi-v7a arm64-v8a}; do
     else
         build libvorbis-1.3.7.tar.xz
     fi
+    # Ship the 1.4 MB table of the best converter as 0.1 MB with the same values.
+    unpack "$cache/libsamplerate-0.2.2.tar.xz" "$cache/libsamplerate-0.2.2.tar.xz-source"
+    python3 "$root/modules/audio/pack-sinc-table.py" \
+        "$cache/libsamplerate-0.2.2.tar.xz-source/src"
     # Buffered decoding uses best quality and streaming uses fast sinc.
     build libsamplerate-0.2.2.tar.xz --disable-fftw --disable-sinc-medium
     unset CC AR RANLIB
