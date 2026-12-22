@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Let C99 mixer clients use audio without linking the JSON request helpers.
 - Report volume and duration correctly on systems with a decimal comma.
 - Import `ziran/files` by package name, so apps with locked packages and no
   local links build.

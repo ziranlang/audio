@@ -71,6 +71,8 @@ ID. Multiple playback voices can share one buffer. Writes retain other voice
 cursors; browser sources restart at their current positions to acquire the new
 contents. Invalid sizes, ranges and nonfinite samples return an error.
 
+Include `mix-client.h` for mixer-only clients. The full `pcm-client.h` also exposes this API.
+
 With the device open, `zx_audio_mix_begin(callback)` registers one application
 callback for the combined voices and effect returns before master volume and
 clipping. It receives writable interleaved stereo floats at 48 kHz and a frame

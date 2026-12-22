@@ -32,6 +32,7 @@
       "protocol.h",
       "wire.h",
       "pcm-client.h",
+      "mix-client.h",
       "upload.h",
       "android_sink.c",
       "android_sink.h",
