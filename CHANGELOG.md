@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Android apps carry the best resampling table in 0.1 MB instead of 1.4 MB, with
+  the same values and sound.
 - Let C99 mixer clients use audio without linking the JSON request helpers.
 - Report volume and duration correctly on systems with a decimal comma.
 - Import `ziran/files` by package name, so apps with locked packages and no
