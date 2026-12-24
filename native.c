@@ -965,6 +965,36 @@ static int audio_work_pending(const Audio *audio) {
 static void *mixer(void *state) {
   Audio *audio = state;
   float block[BLOCK_FRAMES * AUDIO_CHANNELS];
+#if !defined(__ANDROID__) && !defined(_WIN32)
+  /* The sound server connect can wait for hundreds of milliseconds, so it
+   * never runs on the thread that asked for sound. A failure marks the
+   * output broken and drops the voices queued before it opened. */
+  static const pa_sample_spec format = {
+      .format = PA_SAMPLE_FLOAT32LE, .rate = AUDIO_RATE, .channels = AUDIO_CHANNELS};
+  /* Keep three mixer blocks queued. This leaves two blocks of scheduling
+     headroom while reducing input-to-sound latency and the final drain. */
+  uint32_t latency = 3 * BLOCK_FRAMES * AUDIO_CHANNELS * sizeof(float);
+  pa_buffer_attr buffer = {.maxlength = (uint32_t)-1,
+                           .tlength = latency,
+                           .prebuf = (uint32_t)-1,
+                           .minreq = (uint32_t)-1,
+                           .fragsize = (uint32_t)-1};
+  int error = 0;
+  pa_simple *stream = pa_simple_new(NULL, NULL, PA_STREAM_PLAYBACK, NULL, "sound",
+                                    &format, NULL, &buffer, &error);
+  pthread_mutex_lock(&audio->lock);
+  audio->stream = stream;
+  if (!audio->stream) {
+    fprintf(stderr, "audio: cannot open sound output: %s\n", pa_strerror(error));
+    audio->broken = 1;
+    while (audio->voices) {
+      finish(&audio->voices);
+    }
+    pthread_mutex_unlock(&audio->lock);
+    return NULL;
+  }
+  pthread_mutex_unlock(&audio->lock);
+#endif
   for (;;) {
     pthread_mutex_lock(&audio->lock);
     while (!audio_work_pending(audio) && !audio->closing && !audio->broken) {
@@ -1019,7 +1049,8 @@ static void *mixer(void *state) {
   }
 }
 
-/* Opens the output on first use; the caller holds the lock. */
+/* Opens the output on first use; the caller holds the lock. The mixer opens
+ * the sound server stream itself, so a UI thread never waits on that connect. */
 static int start(Audio *audio) {
   if (audio->started) {
     return !audio->broken;
@@ -1033,37 +1064,20 @@ static int start(Audio *audio) {
     audio->broken = 1;
     return 0;
   }
-#else
-  static const pa_sample_spec format = {
-      .format = PA_SAMPLE_FLOAT32LE, .rate = AUDIO_RATE, .channels = AUDIO_CHANNELS};
-  /* Keep three mixer blocks queued. This leaves two blocks of scheduling
-     headroom while reducing input-to-sound latency and the final drain. */
-  uint32_t latency = 3 * BLOCK_FRAMES * AUDIO_CHANNELS * sizeof(float);
-  pa_buffer_attr buffer = {.maxlength = (uint32_t)-1,
-                           .tlength = latency,
-                           .prebuf = (uint32_t)-1,
-                           .minreq = (uint32_t)-1,
-                           .fragsize = (uint32_t)-1};
-  int error = 0;
-  audio->started = 1;
-  audio->stream = pa_simple_new(NULL, NULL, PA_STREAM_PLAYBACK, NULL, "sound", &format,
-                                NULL, &buffer, &error);
-  if (!audio->stream) {
-    fprintf(stderr, "audio: cannot open sound output: %s\n", pa_strerror(error));
-    audio->broken = 1;
-    return 0;
-  }
-#endif
   if (pthread_create(&audio->thread, NULL, mixer, audio)) {
-#if defined(__ANDROID__) || defined(_WIN32)
     sink_close(audio->stream);
-#else
-    pa_simple_free(audio->stream);
-#endif
     audio->stream = NULL;
     audio->broken = 1;
     return 0;
   }
+#else
+  audio->started = 1;
+  if (pthread_create(&audio->thread, NULL, mixer, audio)) {
+    audio->started = 0;
+    audio->broken = 1;
+    return 0;
+  }
+#endif
   return 1;
 }
 
@@ -1074,8 +1088,12 @@ static void close_output(Audio *audio) {
   audio->closing = 1;
   pthread_cond_signal(&audio->wake);
   pthread_mutex_unlock(&audio->lock);
-  if (audio->stream) {
+  /* The mixer may still be opening the sound server stream, so join whenever
+   * the thread exists, then release whatever stream it opened. */
+  if (audio->started) {
     pthread_join(audio->thread, NULL);
+  }
+  if (audio->stream) {
 #if defined(__ANDROID__) || defined(_WIN32)
     sink_close(audio->stream);
 #else
@@ -2566,8 +2584,12 @@ static void dispose(void *state) {
   audio->closing = 1;
   pthread_cond_signal(&audio->wake);
   pthread_mutex_unlock(&audio->lock);
-  if (audio->stream) {
+  /* The mixer may still be opening the sound server stream, so join whenever
+   * the thread exists, then release whatever stream it opened. */
+  if (audio->started) {
     pthread_join(audio->thread, NULL);
+  }
+  if (audio->stream) {
 #if defined(__ANDROID__) || defined(_WIN32)
     sink_close(audio->stream);
 #else
