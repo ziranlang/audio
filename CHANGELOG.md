@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The sound server connects beside the page, so the first sound no longer waits for it.
+
 - Android apps carry the best resampling table in 0.1 MB instead of 1.4 MB, with
   the same values and sound.
 - Let C99 mixer clients use audio without linking the JSON request helpers.
