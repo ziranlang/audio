@@ -65,25 +65,37 @@ static inline AudioUpload *audio_upload_begin(AudioUploads *uploads, double size
   return NULL;
 }
 
-/* Validate the whole chunk before accepting any of it. */
-static inline int audio_upload_chunk(AudioUpload *upload, double offset,
+/* A chunk is an array of byte values, or text with one byte in each unit, which
+ * programs can fill in one step. Validate all of it before accepting any. */
+static inline int audio_upload_chunk(ZxRuntime *r, AudioUpload *upload, double offset,
                                      ZxValue bytes) {
+  if (bytes.type == ZX_STRING) {
+    bytes = zx_text(r, bytes);
+  }
   if (!upload || upload->finished || offset != (double)upload->used ||
-      bytes.type != ZX_ARRAY || !bytes.heap->length ||
+      (bytes.type != ZX_ARRAY && bytes.type != ZX_STRING) || !bytes.heap->length ||
       bytes.heap->length > AUDIO_UPLOAD_CHUNK ||
       bytes.heap->length > upload->size - upload->used) {
     return 0;
   }
-  for (size_t i = 0; i < bytes.heap->length; i++) {
+  size_t length = bytes.heap->length;
+  unsigned char *out = upload->bytes + upload->used;
+  for (size_t i = 0; i < length; i++) {
+    if (bytes.type == ZX_STRING) {
+      if (bytes.heap->text[i] > 255) {
+        return 0;
+      }
+      out[i] = (unsigned char)bytes.heap->text[i];
+      continue;
+    }
     ZxValue byte = bytes.heap->items[i];
     if (byte.type != ZX_NUMBER || !(byte.number >= 0 && byte.number <= 255) ||
         floor(byte.number) != byte.number) {
       return 0;
     }
+    out[i] = (unsigned char)byte.number;
   }
-  for (size_t i = 0; i < bytes.heap->length; i++) {
-    upload->bytes[upload->used++] = (unsigned char)bytes.heap->items[i].number;
-  }
+  upload->used += length;
   return 1;
 }
 

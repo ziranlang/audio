@@ -2030,7 +2030,8 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   } else if (is(op, "loadChunk")) {
     AudioUpload *upload =
         audio_upload_find(&audio->uploads, number(field(runtime, request, "id"), 0));
-    if (!audio_upload_chunk(upload, number(field(runtime, request, "offset"), -1),
+    if (!audio_upload_chunk(runtime, upload,
+                            number(field(runtime, request, "offset"), -1),
                             field(runtime, request, "bytes"))) {
       result = zx_utf8(runtime, "{\"error\":\"chunk\"}");
     } else {

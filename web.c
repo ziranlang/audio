@@ -272,7 +272,8 @@ static ZxValue validate(ZxRuntime *runtime, WebState *state, ZxValue input) {
   if (is(operation, "loadChunk")) {
     AudioUpload *upload =
         audio_upload_find(uploads, number(field(runtime, request, "id"), 0));
-    if (!audio_upload_chunk(upload, number(field(runtime, request, "offset"), -1),
+    if (!audio_upload_chunk(runtime, upload,
+                            number(field(runtime, request, "offset"), -1),
                             field(runtime, request, "bytes"))) {
       return error(runtime, "chunk");
     }

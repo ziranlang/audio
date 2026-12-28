@@ -51,6 +51,22 @@ static int users(const Audio *audio) {
   return count;
 }
 
+/* Chunks arrive as arrays of numbers or as text with one byte in each unit. */
+static void chunks(ZxRuntime *r) {
+  AudioUploads uploads = {0};
+  AudioUpload *upload = audio_upload_begin(&uploads, 6);
+  ZxValue items[] = {zx_number(1), zx_number(255)};
+  assert(upload && audio_upload_chunk(r, upload, 0, zx_array(r, items, 2)));
+  assert(!audio_upload_chunk(r, upload, 2, zx_utf8(r, "a\u0100")));
+  assert(!audio_upload_chunk(r, upload, 2, zx_utf8(r, "")));
+  assert(!audio_upload_chunk(r, upload, 2, zx_utf8(r, "abcde")));
+  assert(!audio_upload_chunk(r, upload, 1, zx_utf8(r, "ab")));
+  assert(upload->used == 2);
+  assert(audio_upload_chunk(r, upload, 2, zx_utf8(r, "a\u00ff\nb")));
+  assert(upload->used == 6 && !memcmp(upload->bytes, "\1\377a\377\nb", 6));
+  audio_upload_dispose(&uploads);
+}
+
 int main(void) {
   unsigned char bytes[2][WAV_BYTES];
   ZxResource resources[2];
@@ -99,6 +115,7 @@ int main(void) {
     free_sound(audio.sounds);
     audio.sounds = next;
   }
+  chunks(&runtime);
   runtime.program.resources = NULL;
   runtime.program.resource_count = 0;
   zx_dispose(&runtime);
