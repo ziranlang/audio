@@ -2161,6 +2161,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     } else {
       Voice *voice = *at;
       Part pending[MAX_QUEUED_PARTS];
+      size_t ready = 0;
       const char *problem = NULL;
       for (size_t i = 0; i < count && !problem; i++) {
         ZxValue item = parts.heap->items[i];
@@ -2185,44 +2186,43 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
             size_t frames =
                 length >= 0 ? audio_frames(length, total - first) : total - first;
             *part = (Part){decoded, first, frames};
+            /* In use from here on, or decoding the next one could free it. */
+            decoded->users++;
           }
         }
+        ready += !problem;
       }
       size_t played = voice->part < voice->part_count ? voice->part : voice->part_count;
       size_t kept = voice->part_count - played;
       if (!problem && kept + count > MAX_QUEUED_PARTS) {
         problem = "full";
       }
-      if (problem) {
+      Part *grown = problem ? NULL : malloc((kept + count) * sizeof *voice->parts);
+      if (!grown) {
+        for (size_t i = 0; i < ready; i++) {
+          if (pending[i].sound) {
+            pending[i].sound->users--;
+          }
+        }
         char text[48];
-        snprintf(text, sizeof text, "{\"error\":\"%s\"}", problem);
+        snprintf(text, sizeof text, "{\"error\":\"%s\"}", problem ? problem : "memory");
         result = zx_utf8(runtime, text);
       } else {
-        Part *grown = malloc((kept + count) * sizeof *voice->parts);
-        if (!grown) {
-          result = zx_utf8(runtime, "{\"error\":\"memory\"}");
-        } else {
-          for (size_t i = 0; i < played; i++) {
-            if (voice->parts[i].sound) {
-              voice->parts[i].sound->users--;
-            }
+        for (size_t i = 0; i < played; i++) {
+          if (voice->parts[i].sound) {
+            voice->parts[i].sound->users--;
           }
-          if (kept) {
-            memcpy(grown, voice->parts + played, kept * sizeof *voice->parts);
-          }
-          free(voice->parts);
-          voice->parts = grown;
-          memcpy(voice->parts + kept, pending, count * sizeof *voice->parts);
-          voice->part_count = kept + count;
-          voice->part = 0;
-          for (size_t i = kept; i < kept + count; i++) {
-            if (voice->parts[i].sound) {
-              voice->parts[i].sound->users++;
-            }
-          }
-          pthread_cond_signal(&audio->wake);
-          result = reply(runtime, "{\"queued\":%.0f}", (double)count);
         }
+        if (kept) {
+          memcpy(grown, voice->parts + played, kept * sizeof *voice->parts);
+        }
+        free(voice->parts);
+        voice->parts = grown;
+        memcpy(voice->parts + kept, pending, count * sizeof *voice->parts);
+        voice->part_count = kept + count;
+        voice->part = 0;
+        pthread_cond_signal(&audio->wake);
+        result = reply(runtime, "{\"queued\":%.0f}", (double)count);
       }
     }
   } else if (is(op, "pauseAll")) {

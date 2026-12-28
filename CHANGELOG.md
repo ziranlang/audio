@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Queueing several sounds no longer frees one of them when the sound cache is full.
 - The sound server connects beside the page, so the first sound no longer waits for it.
 
 - Android apps carry the best resampling table in 0.1 MB instead of 1.4 MB, with
