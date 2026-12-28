@@ -94,7 +94,7 @@ static int supported(int format) {
   case SF_FORMAT_OGG:
     return subtype == SF_FORMAT_OPUS || subtype == SF_FORMAT_VORBIS;
   case SF_FORMAT_MPEG:
-    return subtype == SF_FORMAT_MPEG_LAYER_III;
+    return subtype == SF_FORMAT_MPEG_LAYER_II || subtype == SF_FORMAT_MPEG_LAYER_III;
   case SF_FORMAT_FLAC:
     return 1;
   case SF_FORMAT_WAV:

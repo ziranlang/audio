@@ -31,17 +31,18 @@ of sounds (`{ sound, start, duration }` in seconds) and pauses
 control them, `loop: true` repeats a sound until stopped, and `duration`
 returns a sound's length in seconds.
 
-Downloaded Opus, Vorbis and WAV bytes use `load(bytes)`. Its `poll()` returns
+Downloaded Opus, Vorbis, WAV, MP2 and MP3 bytes use `load(bytes)`. Its `poll()` returns
 `{ state: "pending" }`, `{ state: "ready", sound }` or `{ state: "failed" }`.
 The ready sound works with `play`, `playSequence` and `duration`. Call
 `release(sound)` when finished; this also stops voices using that sound.
 `cancel()` cancels a pending load or releases its completed sound. A load accepts
-up to 16 MiB of encoded bytes, with at most four uploads in progress. Downloaded
+up to 16 MiB of encoded bytes. MP2 and MP3 decode while they play; other formats
+decode in full on load. Loads run with at most four uploads in progress. Downloaded
 sounds remain allocated until released and share the 256 MiB decoded cache
 limit. Invalid input, decoding failure or exhausted capacity returns `failed`.
 
 Use `loadStream(reader)` with a private Files workspace reader for longer
-recordings. It accepts WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus files up to
+recordings. It accepts WAV, MP2, MP3, FLAC, Ogg Vorbis and Ogg Opus files up to
 128 MiB. The service keeps its own reader, so callers may close theirs as soon
 as `loadStream` returns. Linux and Android decode into bounded mixer blocks.
 The browser stages the file in origin-private storage in chunks and plays it

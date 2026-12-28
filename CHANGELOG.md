@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Loaded MP2 and MP3 music plays while it decodes, so a long track needs little memory. File streams accept MP2 too.
 - Queueing several sounds no longer frees one of them when the sound cache is full.
 - The sound server connects beside the page, so the first sound no longer waits for it.
 

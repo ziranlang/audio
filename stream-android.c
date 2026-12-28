@@ -83,8 +83,8 @@ static int configure(AudioStream *stream, AMediaFormat *format, const char *mime
 
 static int supported(const char *mime) {
   return !strcmp(mime, "audio/raw") || !strcmp(mime, "audio/mpeg") ||
-         !strcmp(mime, "audio/flac") || !strcmp(mime, "audio/vorbis") ||
-         !strcmp(mime, "audio/opus");
+         !strcmp(mime, "audio/mpeg-L2") || !strcmp(mime, "audio/flac") ||
+         !strcmp(mime, "audio/vorbis") || !strcmp(mime, "audio/opus");
 }
 
 AudioStream *audio_stream_open(FilesReader *source) {

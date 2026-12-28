@@ -1468,7 +1468,57 @@ static void unload(Audio *audio, double id) {
   }
 }
 
+/* A sound that decodes from READER while it plays. Takes the reader. */
+static Sound *streamed_sound(FilesReader *reader) {
+  AudioStream *probe = reader ? audio_stream_open(reader) : NULL;
+  size_t frames = probe ? audio_frames(audio_stream_duration(probe), SIZE_MAX) : 0;
+  audio_stream_close(probe);
+  Sound *sound = frames ? calloc(1, sizeof *sound) : NULL;
+  if (!sound) {
+    files_reader_dispose(reader);
+    return NULL;
+  }
+  sound->reader = reader;
+  sound->stream_frames = frames;
+  sound->loaded = 1;
+  return sound;
+}
+
+/* MPEG-1 or MPEG-2 audio, Layer II or III, with or without an ID3 tag. */
+static int mpeg_audio(const unsigned char *bytes, size_t size) {
+  if (size < 4) {
+    return 0;
+  }
+  int layer = bytes[1] >> 1 & 3;
+  return !memcmp(bytes, "ID3", 3) ||
+         (bytes[0] == 0xff && (bytes[1] & 0xf0) == 0xf0 && (layer == 1 || layer == 2) &&
+          bytes[2] >> 4 != 15 && (bytes[2] & 12) != 12);
+}
+
+/* Music is long and compressed, so keep its bytes and decode while playing. */
+static Sound *stream_upload(const AudioUpload *upload) {
+  FILE *file = tmpfile();
+  if (!file) {
+    return NULL;
+  }
+  FilesReader *reader = NULL;
+  if (fwrite(upload->bytes, 1, upload->size, file) == upload->size && !fflush(file)) {
+    reader = files_reader_from_descriptor(fileno(file));
+  }
+  fclose(file);
+  return streamed_sound(reader);
+}
+
 static void decode_upload(Audio *audio, AudioUpload *upload) {
+  if (mpeg_audio(upload->bytes, upload->size)) {
+    Sound *streamed = stream_upload(upload);
+    if (streamed) {
+      streamed->resource = upload->id;
+      streamed->next = audio->sounds;
+      audio->sounds = streamed;
+    }
+    return;
+  }
   AudioPcm pcm = {0};
   if (!audio_decode_limited(upload->bytes, upload->size, &pcm,
                             CACHE_BYTES / (AUDIO_CHANNELS * sizeof(float))) ||
@@ -2002,6 +2052,7 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
     Sound *decoded = id >= AUDIO_LOAD_ID_MIN ? sound(audio, id) : NULL;
     if (decoded && decoded->reader) {
       result = reply(runtime, "{\"sound\":%.0f}", id);
+      audio_upload_drop(upload);
     } else if (!upload || !upload->finished) {
       result = zx_utf8(runtime, "{\"error\":\"load\"}");
     } else {
@@ -2551,18 +2602,11 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
 static ZxValue load_stream(ZxRuntime *runtime, void *state, ZxValue input) {
   (void)runtime;
   Audio *audio = state;
-  FilesReader *reader = files_reader_clone(files_reader_from_value(input), NULL, 0);
-  AudioStream *probe = audio_stream_open(reader);
-  size_t frames = probe ? audio_frames(audio_stream_duration(probe), SIZE_MAX) : 0;
-  audio_stream_close(probe);
-  Sound *sound = frames ? calloc(1, sizeof *sound) : NULL;
+  Sound *sound =
+      streamed_sound(files_reader_clone(files_reader_from_value(input), NULL, 0));
   if (!sound) {
-    files_reader_dispose(reader);
     return zx_void();
   }
-  sound->reader = reader;
-  sound->stream_frames = frames;
-  sound->loaded = 1;
   pthread_mutex_lock(&audio->lock);
   if (audio->uploads.next == UINT32_MAX) {
     pthread_mutex_unlock(&audio->lock);
