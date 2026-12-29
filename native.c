@@ -38,6 +38,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef __ANDROID__
+#include "virtual-input.h"
+#endif
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -296,6 +300,10 @@ typedef struct {
 
 typedef struct {
   ZxRuntime *runtime;
+#ifndef __ANDROID__
+  VirtualInput *inputs;
+  double next_input;
+#endif
   pthread_mutex_t lock;
   int processing;
   uint64_t sequence;
@@ -1870,6 +1878,20 @@ static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
   }
   ZxValue *args = request.heap->items;
   size_t length = request.heap->length;
+#ifndef __ANDROID__
+  /* Virtual reads can reenter the service. Keep them outside the mixer lock. */
+  if (length == 5 && is(args[0], "sfOpen")) {
+    return vio_open(runtime, &audio->inputs, &audio->next_input, args);
+  }
+  if (length == 2 && is(args[0], "sfClose") && args[1].type == ZX_NUMBER) {
+    for (VirtualInput **link = &audio->inputs; *link; link = &(*link)->next) {
+      if ((*link)->id == args[1].number) {
+        return zx_number(vio_close(link));
+      }
+    }
+    return zx_void();
+  }
+#endif
   ZxValue result = zx_void();
   pthread_mutex_lock(&audio->lock);
   if (audio->processing) {
@@ -2623,6 +2645,11 @@ static ZxValue load_stream(ZxRuntime *runtime, void *state, ZxValue input) {
 
 static void dispose(void *state) {
   Audio *audio = state;
+#ifndef __ANDROID__
+  while (audio->inputs) {
+    vio_close(&audio->inputs);
+  }
+#endif
   record_stop(audio);
   pthread_mutex_lock(&audio->lock);
   clear_mix(audio);

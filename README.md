@@ -1,5 +1,13 @@
 # Audio
 
+C99 `<sndfile.h>` exposes `sf_open_virtual` in `SFM_READ` mode and `sf_close`
+for metadata queries. See `tests/virtual-input.c`. Linux and Windows reuse the
+stream provider’s libsndfile dependency (tested with 1.2.2, LGPL-2.1-or-later).
+The decoder requests original bytes through synchronous C99 callbacks during
+open. No mixer or output device is needed. The returned handle owns the decoder
+until close. Android and web lack this provider. Sample reads and writes are
+outside this API subset.
+
 `recordingState()` in `ziran/audio/recorder` reads the current stream status
 and sample count without requesting permission or starting a recording.
 
