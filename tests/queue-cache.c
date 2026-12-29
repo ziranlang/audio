@@ -5,7 +5,7 @@
      modules/audio/tests/queue-cache.c modules/audio/{decode,stream-decode}.c
      modules/files/{workspace,workspace-native,writer,writer-native}.c
      modules/json/host.c modules/host/services.c src/zx/context.c build/libzx.a
-     $(pkg-config --cflags --libs opusfile ogg vorbisfile samplerate
+     $(pkg-config --cflags --libs opusfile opus ogg vorbisfile samplerate
        libpulse-simple sndfile) -lpthread -lm */
 #include "../native.c"
 #include <assert.h>

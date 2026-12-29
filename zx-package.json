@@ -23,6 +23,10 @@
     "link_service": true,
     "include": [
       "native.c",
+      "opus-client.h",
+      "opus-provider.h",
+      "virtual-input.h",
+      "sndfile-input.h",
       "mix.h",
       "decode.c",
       "decode.h",

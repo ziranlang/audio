@@ -1,5 +1,15 @@
 # Audio
 
+C99 programs include `<opus/opus.h>` for `opus_encoder_create`,
+`opus_encode_float` and `opus_encoder_destroy`. The audio value service owns
+one libopus encoder per handle and releases remaining handles at shutdown.
+It accepts interleaved float PCM and returns raw Opus packets without opening
+an audio device. The existing opusfile decoder reads Ogg streams and cannot
+encode. The native provider links Xiph libopus directly (1.5.2, BSD-3-Clause)
+for prediction, packet generation and codec errors. Web has no encoder provider.
+
+Run `sh tests/opus.sh` here to compare a saved ZX client with Linux libopus.
+
 C99 `<sndfile.h>` exposes `sf_open_virtual` in `SFM_READ` mode and `sf_close`
 for metadata queries. See `tests/virtual-input.c`. Linux and Windows reuse the
 stream provider’s libsndfile dependency (tested with 1.2.2, LGPL-2.1-or-later).
@@ -67,7 +77,7 @@ mixes all voices in its own thread and writes 48 kHz stereo to PulseAudio
 silent programs never connect to the sound server. When the program ends, its
 sounds stop.
 
-Build requirements on Linux: `libopusfile-dev`, `libvorbis-dev`,
+Build requirements on Linux: `libopus-dev`, `libopusfile-dev`, `libvorbis-dev`,
 `libsamplerate0-dev`, `libpulse-dev` and `libsndfile1-dev` (Debian).
 
 C99 integrations can include `pcm-client.h` to call the same `audio` service.

@@ -42,6 +42,8 @@
 #include "virtual-input.h"
 #endif
 
+#include "opus-provider.h"
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -300,6 +302,8 @@ typedef struct {
 
 typedef struct {
   ZxRuntime *runtime;
+  AudioEncoder *encoders;
+  double next_encoder;
 #ifndef __ANDROID__
   VirtualInput *inputs;
   double next_input;
@@ -1878,6 +1882,22 @@ static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
   }
   ZxValue *args = request.heap->items;
   size_t length = request.heap->length;
+  if (length == 4 && is(args[0], "opusCreate")) {
+    return audio_encoder_create(&audio->encoders, &audio->next_encoder, args);
+  }
+  if ((length == 4 && is(args[0], "opusEncode")) ||
+      (length == 2 && is(args[0], "opusDestroy"))) {
+    for (AudioEncoder **link = &audio->encoders; *link; link = &(*link)->next) {
+      if (args[1].type == ZX_NUMBER && (*link)->id == args[1].number) {
+        if (length == 4) {
+          return audio_encode(runtime, *link, args[2], args[3]);
+        }
+        audio_encoder_destroy(link);
+        return zx_number(OPUS_OK);
+      }
+    }
+    return zx_number(OPUS_INVALID_STATE);
+  }
 #ifndef __ANDROID__
   /* Virtual reads can reenter the service. Keep them outside the mixer lock. */
   if (length == 5 && is(args[0], "sfOpen")) {
@@ -2645,6 +2665,9 @@ static ZxValue load_stream(ZxRuntime *runtime, void *state, ZxValue input) {
 
 static void dispose(void *state) {
   Audio *audio = state;
+  while (audio->encoders) {
+    audio_encoder_destroy(&audio->encoders);
+  }
 #ifndef __ANDROID__
   while (audio->inputs) {
     vio_close(&audio->inputs);

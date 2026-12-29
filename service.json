@@ -11,6 +11,7 @@
     ],
     "packages": [
       "opusfile",
+      "opus",
       "ogg",
       "vorbisfile",
       "samplerate",
@@ -27,6 +28,7 @@
     ],
     "packages": [
       "opusfile",
+      "opus",
       "vorbisfile",
       "samplerate",
       "sndfile"
@@ -45,6 +47,7 @@
     ],
     "packages": [
       "opusfile",
+      "opus",
       "vorbisfile",
       "samplerate"
     ],
