@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Linux accepts a mix callback immediately after opening audio while the sound server connects.
 - C99 programs can encode float PCM into Opus packets without opening an audio device.
 - C99 programs can inspect virtual audio inputs with libsndfile callbacks without opening a playback device.
 - Programs can upload sound files as text with one byte per unit instead of long number lists, which keeps the picture smooth while music loads.

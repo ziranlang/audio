@@ -1917,8 +1917,11 @@ static ZxValue exchange_mix(ZxRuntime *runtime, void *state, ZxValue request) {
   if (audio->processing) {
     check_mix_deadlines(audio);
   }
+  /* Linux opens the stream on the mixer thread. Accept the processor once
+   * that thread has started. It cannot request blocks before connecting,
+   * and a failed connection still reaches mixRead and mixStop via broken. */
   if (length == 2 && is(args[0], "mixStart") && args[1].type == ZX_FUNCTION &&
-      audio->stream && !audio->broken && !audio->closing && !audio->processing) {
+      audio->started && !audio->broken && !audio->closing && !audio->processing) {
     audio->processing = 1;
     pthread_cond_signal(&audio->wake);
     result = zx_number(1);
