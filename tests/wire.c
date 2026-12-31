@@ -1,4 +1,5 @@
 #include "../wire.h"
+#include "../upload.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -20,6 +21,60 @@ static ZxValue transport(ZxRuntime *r, ZxValue self, const ZxValue *args,
   ZxValue repeat = zx_get(r, request.value, zx_utf8(r, "loop"));
   assert(repeat.type == ZX_BOOLEAN && repeat.number == loop);
   return zx_utf8(r, reply);
+}
+
+/* Cross a poll boundary with every byte value, including JSON escapes, and
+ * finish with a short chunk. Mutating the source must not affect the upload. */
+enum { SIZE = 4 * AUDIO_UPLOAD_CHUNK + 17 };
+
+static unsigned char received[SIZE];
+static AudioUpload upload = {.bytes = received, .size = SIZE};
+
+static ZxValue receive(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t count) {
+  (void)self;
+  assert(count == 1);
+  ZxValue request = audio_read_reply(r, args[0]);
+  ZxValue op = zx_get(r, request, zx_utf8(r, "op"));
+  if (zx_same_value(op, zx_utf8(r, "loadBegin"))) {
+    assert(zx_get(r, request, zx_utf8(r, "size")).number == SIZE);
+    return zx_utf8(r, "{\"id\":2147483648}");
+  }
+  assert(zx_get(r, request, zx_utf8(r, "id")).number == AUDIO_LOAD_ID_MIN);
+  if (zx_same_value(op, zx_utf8(r, "loadChunk"))) {
+    ZxValue bytes = zx_get(r, request, zx_utf8(r, "bytes"));
+    assert(bytes.type == ZX_STRING);
+    double offset = zx_get(r, request, zx_utf8(r, "offset")).number;
+    assert(audio_upload_chunk(r, &upload, offset, bytes));
+  } else if (zx_same_value(op, zx_utf8(r, "loadFinish"))) {
+    assert(upload.used == SIZE);
+    upload.finished = 1;
+  } else {
+    assert(zx_same_value(op, zx_utf8(r, "loadPoll")) && upload.finished);
+    return zx_utf8(r, "{\"sound\":2147483648}");
+  }
+  return zx_utf8(r, "{\"ok\":true}");
+}
+
+static void check_upload(ZxRuntime *r) {
+  ZxValue *source = malloc(SIZE * sizeof *source);
+  assert(source);
+  for (size_t i = 0; i < SIZE; i++) {
+    source[i] = zx_number(i & 255);
+  }
+  ZxValue args[] = {zx_native_closure(r, receive, NULL, 0), zx_array(r, source, SIZE)};
+  free(source);
+  ZxValue load = zx_native(r, zx_utf8(r, "audio.load"));
+  ZxValue handle = zx_call(r, load, args, 2);
+  args[1].heap->items[0] = zx_number(123);
+  ZxValue poll = zx_get(r, handle, zx_utf8(r, "poll"));
+  ZxValue result = zx_call(r, poll, NULL, 0);
+  assert(zx_same_value(zx_get(r, result, zx_utf8(r, "state")), zx_utf8(r, "pending")));
+  assert(upload.used == 4 * AUDIO_UPLOAD_CHUNK && !upload.finished);
+  result = zx_call(r, poll, NULL, 0);
+  assert(zx_same_value(zx_get(r, result, zx_utf8(r, "state")), zx_utf8(r, "ready")));
+  for (size_t i = 0; i < SIZE; i++) {
+    assert(received[i] == (i & 255));
+  }
 }
 
 int main(void) {
@@ -47,8 +102,9 @@ int main(void) {
   ZxValue values[] = {zx_number(volume), zx_boolean(loop)};
   args[2] = zx_object(&r, keys, values, 2);
   assert(zx_call(&r, play, args, 3).number == 23 && calls == 4);
+  check_upload(&r);
   zx_dispose(&r);
   puts("Audio protocol passed for sound and resource records, playback options, "
-       "invalid handles and reply errors");
+       "invalid handles, reply errors and binary uploads");
   return 0;
 }

@@ -224,29 +224,23 @@ static int send_input(ZxRuntime *r, ZxValue state, AudioInput *input) {
     }
     zx_set(r, state, zx_utf8(r, "id"), id);
   }
-  ZxValue *chunk = malloc(AUDIO_UPLOAD_CHUNK * sizeof *chunk);
-  if (!chunk) {
-    return -1;
-  }
+  /* The provider accepts one byte per text unit. Keep the snapshot binary
+   * through the JSON codec, including NUL and bytes above 127. */
   for (int part = 0; part < 4 && input->offset < input->length; part++) {
     size_t length = input->length - input->offset;
     if (length > AUDIO_UPLOAD_CHUNK) {
       length = AUDIO_UPLOAD_CHUNK;
     }
-    for (size_t i = 0; i < length; i++) {
-      chunk[i] = zx_number(input->bytes[input->offset + i]);
-    }
+    const char *chunk = (const char *)input->bytes + input->offset;
     ZxValue keys[] = {zx_utf8(r, "op"), zx_utf8(r, "id"), zx_utf8(r, "offset"),
                       zx_utf8(r, "bytes")};
     ZxValue values[] = {zx_utf8(r, "loadChunk"), id, zx_number((double)input->offset),
-                        zx_array(r, chunk, length)};
+                        zx_byte_string(r, chunk, length)};
     if (!is_true(field(r, call(r, transport, keys, values, 4), "ok"))) {
-      free(chunk);
       return -1;
     }
     input->offset += length;
   }
-  free(chunk);
   if (input->offset < input->length) {
     return 0;
   }
