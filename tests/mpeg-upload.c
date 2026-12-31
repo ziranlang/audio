@@ -15,10 +15,8 @@ int main(int argc, char **argv) {
   assert(upload && fread(upload->bytes, 1, size, file) == size);
   fclose(file);
 
-  decode_upload(&audio, upload);
-  Sound *sound = audio.sounds;
-  assert(sound && sound->reader && sound->resource == upload->id &&
-         !sound->pcm.samples);
+  Sound *sound = decode_upload(upload);
+  assert(sound && sound->reader && !sound->pcm.samples);
   AudioStream *stream = audio_stream_open(sound->reader);
   assert(stream);
   float block[BLOCK_FRAMES * AUDIO_CHANNELS];
@@ -30,13 +28,11 @@ int main(int argc, char **argv) {
   assert(frames + 2 >= sound->stream_frames && frames <= sound->stream_frames + 2);
   audio_stream_close(stream);
   free_sound(sound);
-  audio.sounds = NULL;
 
   /* A valid first header without any audio frame. */
   memset(upload->bytes + 4, 0, size - 4);
   upload->size = 8;
-  decode_upload(&audio, upload);
-  assert(!audio.sounds);
+  assert(!decode_upload(upload));
   audio_upload_dispose(&audio.uploads);
   puts("mpeg upload ok");
 }

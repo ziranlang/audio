@@ -55,7 +55,8 @@ The ready sound works with `play`, `playSequence` and `duration`. Call
 `release(sound)` when finished; this also stops voices using that sound.
 `cancel()` cancels a pending load or releases its completed sound. A load accepts
 up to 16 MiB of encoded bytes. MP2 and MP3 decode while they play; other formats
-decode in full on load. Loads run with at most four uploads in progress. Downloaded
+decode in full on load. Native apps use one background decoder, separate from
+the mixer, with at most four upload slots. Downloaded
 sounds remain allocated until released and share the 256 MiB decoded cache
 limit. Invalid input, decoding failure or exhausted capacity returns `failed`.
 

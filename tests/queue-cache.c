@@ -7,7 +7,11 @@
      modules/json/host.c modules/host/services.c src/zx/context.c build/libzx.a
      $(pkg-config --cflags --libs opusfile opus ogg vorbisfile samplerate
        libpulse-simple sndfile) -lpthread -lm */
+#include "../decode.h"
+static int gated_decode(const unsigned char *, size_t, AudioPcm *, size_t);
+#define audio_decode_limited gated_decode
 #include "../native.c"
+#undef audio_decode_limited
 #include <assert.h>
 
 enum { FRAMES = 480, WAV_BYTES = 44 + FRAMES * AUDIO_CHANNELS * 2 };
@@ -67,6 +71,90 @@ static void chunks(ZxRuntime *r) {
   audio_upload_dispose(&uploads);
 }
 
+/* Hold a real WAV decode outside the mixer lock until the caller cancels
+ * and reuses the slot. An obsolete result must never become playable. */
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t arrived = PTHREAD_COND_INITIALIZER;
+static int waiting, proceed;
+
+static int gated_decode(const unsigned char *bytes, size_t length, AudioPcm *out,
+                        size_t limit) {
+  pthread_mutex_lock(&gate);
+  waiting = 1;
+  pthread_cond_signal(&arrived);
+  while (!proceed) {
+    pthread_cond_wait(&arrived, &gate);
+  }
+  pthread_mutex_unlock(&gate);
+  return audio_decode_limited(bytes, length, out, limit);
+}
+
+static uint32_t submit(Audio *audio, const unsigned char *bytes, size_t length) {
+  pthread_mutex_lock(&audio->lock);
+  AudioUpload *slot = audio_upload_begin(&audio->uploads, (double)length);
+  assert(slot && !queue_upload(audio, slot));
+  memcpy(slot->bytes, bytes, length);
+  slot->used = length;
+  uint32_t id = slot->id;
+  assert(queue_upload(audio, slot) && !queue_upload(audio, slot));
+  pthread_mutex_unlock(&audio->lock);
+  return id;
+}
+
+static ZxValue poll_load(Audio *audio, uint32_t id) {
+  ZxRuntime *r = audio->runtime;
+  ZxValue input = reply(r, "{\"op\":\"loadPoll\",\"id\":%.0f}", (double)id);
+  return call(r, audio, input);
+}
+
+static ZxValue completed(Audio *audio, uint32_t id) {
+  for (int n = 0; n < 5000; n++) {
+    ZxValue result = poll_load(audio, id);
+    if (!is(result, "{\"pending\":true}")) {
+      return result;
+    }
+    struct timespec delay = {0, 1000000};
+    nanosleep(&delay, NULL);
+  }
+  assert(!"decode did not finish");
+  return zx_void();
+}
+
+static void background_loads(ZxRuntime *r, const unsigned char *bytes) {
+  Audio *audio = calloc(1, sizeof *audio);
+  assert(audio);
+  audio->runtime = r;
+  audio->uploads.next = AUDIO_LOAD_ID_MIN - 1;
+  pthread_mutex_init(&audio->lock, NULL);
+  pthread_mutex_init(&audio->recorder.lock, NULL);
+  pthread_cond_init(&audio->wake, NULL);
+  pthread_cond_init(&audio->decode_wake, NULL);
+  uint32_t first = submit(audio, bytes, WAV_BYTES);
+  pthread_mutex_lock(&gate);
+  while (!waiting) {
+    pthread_cond_wait(&arrived, &gate);
+  }
+  assert(is(poll_load(audio, first), "{\"pending\":true}"));
+  pthread_mutex_lock(&audio->lock);
+  unload(audio, first);
+  pthread_mutex_unlock(&audio->lock);
+  uint32_t next = submit(audio, bytes, WAV_BYTES);
+  uint32_t bad = submit(audio, bytes, 3);
+  proceed = 1;
+  pthread_cond_signal(&arrived);
+  pthread_mutex_unlock(&gate);
+  assert(is(completed(audio, next), "{\"sound\":2147483649}"));
+  assert(is(completed(audio, bad), "{\"error\":\"decode\"}"));
+  assert(is(poll_load(audio, first), "{\"error\":\"load\"}"));
+  pthread_mutex_lock(&audio->lock);
+  assert(!sound(audio, first) && sound(audio, next)->pcm.frames == FRAMES);
+  unload(audio, next);
+  assert(!audio->sounds && !audio->sound_bytes);
+  pthread_mutex_unlock(&audio->lock);
+  submit(audio, bytes, WAV_BYTES);
+  dispose(audio);
+}
+
 int main(void) {
   unsigned char bytes[2][WAV_BYTES];
   ZxResource resources[2];
@@ -116,6 +204,7 @@ int main(void) {
     audio.sounds = next;
   }
   chunks(&runtime);
+  background_loads(&runtime, bytes[0]);
   runtime.program.resources = NULL;
   runtime.program.resource_count = 0;
   zx_dispose(&runtime);

@@ -326,6 +326,9 @@ typedef struct {
   size_t sound_bytes;
   unsigned tick;
   AudioUploads uploads;
+  pthread_cond_t decode_wake;
+  pthread_t decoder;
+  int decoder_started, decoder_closing;
   EffectBus *effects;
   Recorder recorder;
 #ifdef __ANDROID__
@@ -1521,41 +1524,94 @@ static Sound *stream_upload(const AudioUpload *upload) {
   return streamed_sound(reader);
 }
 
-static void decode_upload(Audio *audio, AudioUpload *upload) {
+/* The worker owns its encoded buffer. Neither decoding nor file I/O holds
+ * the mixer lock or accesses the caller's runtime. */
+static Sound *decode_upload(const AudioUpload *upload) {
   if (mpeg_audio(upload->bytes, upload->size)) {
-    Sound *streamed = stream_upload(upload);
-    if (streamed) {
-      streamed->resource = upload->id;
-      streamed->next = audio->sounds;
-      audio->sounds = streamed;
-    }
-    return;
-  }
-  AudioPcm pcm = {0};
-  if (!audio_decode_limited(upload->bytes, upload->size, &pcm,
-                            CACHE_BYTES / (AUDIO_CHANNELS * sizeof(float))) ||
-      !pcm.frames) {
-    free(pcm.samples);
-    return;
-  }
-  evict(audio, pcm_bytes(&pcm));
-  if (pcm_bytes(&pcm) > CACHE_BYTES ||
-      audio->sound_bytes > CACHE_BYTES - pcm_bytes(&pcm)) {
-    free(pcm.samples);
-    return;
+    return stream_upload(upload);
   }
   Sound *decoded = calloc(1, sizeof *decoded);
   if (!decoded) {
-    free(pcm.samples);
-    return;
+    return NULL;
   }
-  decoded->resource = upload->id;
+  if (!audio_decode_limited(upload->bytes, upload->size, &decoded->pcm,
+                            CACHE_BYTES / (AUDIO_CHANNELS * sizeof(float))) ||
+      !decoded->pcm.frames) {
+    free_sound(decoded);
+    return NULL;
+  }
   decoded->loaded = 1;
-  decoded->pcm = pcm;
-  decoded->last_used = ++audio->tick;
-  decoded->next = audio->sounds;
-  audio->sounds = decoded;
-  audio->sound_bytes += pcm_bytes(&pcm);
+  return decoded;
+}
+
+enum { DECODE_PENDING = 1, DECODE_COMPLETE };
+
+static AudioUpload *next_upload(Audio *audio) {
+  AudioUpload *oldest = NULL;
+  for (int i = 0; i < AUDIO_UPLOAD_SLOTS; i++) {
+    AudioUpload *slot = &audio->uploads.slots[i];
+    if (slot->finished == DECODE_PENDING && (!oldest || slot->id < oldest->id)) {
+      oldest = slot;
+    }
+  }
+  return oldest;
+}
+
+static void *decode_uploads(void *state) {
+  Audio *audio = state;
+  pthread_mutex_lock(&audio->lock);
+  while (!audio->decoder_closing) {
+    AudioUpload *slot = next_upload(audio);
+    if (!slot) {
+      pthread_cond_wait(&audio->decode_wake, &audio->lock);
+      continue;
+    }
+    AudioUpload job = *slot;
+    slot->bytes = NULL;
+    pthread_mutex_unlock(&audio->lock);
+    Sound *decoded = decode_upload(&job);
+    free(job.bytes);
+    pthread_mutex_lock(&audio->lock);
+    /* A cancelled slot can already belong to a later request. IDs never
+     * repeat, so an obsolete result cannot replace the new sound. */
+    if (!audio->decoder_closing && slot->id == job.id) {
+      slot->finished = DECODE_COMPLETE;
+      if (decoded) {
+        size_t bytes = pcm_bytes(&decoded->pcm);
+        evict(audio, bytes);
+        if (bytes <= CACHE_BYTES && audio->sound_bytes <= CACHE_BYTES - bytes) {
+          decoded->resource = job.id;
+          decoded->last_used = ++audio->tick;
+          decoded->next = audio->sounds;
+          audio->sounds = decoded;
+          audio->sound_bytes += bytes;
+          continue;
+        }
+      }
+    }
+    if (decoded) {
+      free_sound(decoded);
+    }
+  }
+  pthread_mutex_unlock(&audio->lock);
+  return NULL;
+}
+
+/* Called with the audio lock held. A service has at most one decoder and
+ * uses the existing bounded upload slots as its queue. */
+static int queue_upload(Audio *audio, AudioUpload *upload) {
+  if (!upload || upload->finished || upload->used != upload->size) {
+    return 0;
+  }
+  if (!audio->decoder_started) {
+    if (pthread_create(&audio->decoder, NULL, decode_uploads, audio)) {
+      return 0;
+    }
+    audio->decoder_started = 1;
+  }
+  upload->finished = DECODE_PENDING;
+  pthread_cond_signal(&audio->decode_wake);
+  return 1;
 }
 
 static ZxValue field(ZxRuntime *runtime, ZxValue value, const char *name) {
@@ -2085,18 +2141,18 @@ static ZxValue call(ZxRuntime *runtime, void *state, ZxValue input) {
   } else if (is(op, "loadFinish")) {
     AudioUpload *upload =
         audio_upload_find(&audio->uploads, number(field(runtime, request, "id"), 0));
-    if (!upload || upload->used != upload->size) {
+    if (!queue_upload(audio, upload)) {
       result = zx_utf8(runtime, "{\"error\":\"load\"}");
     } else {
-      upload->finished = 1;
-      decode_upload(audio, upload);
       result = zx_utf8(runtime, "{\"ok\":true}");
     }
   } else if (is(op, "loadPoll")) {
     double id = number(field(runtime, request, "id"), 0);
     AudioUpload *upload = audio_upload_find(&audio->uploads, id);
     Sound *decoded = id >= AUDIO_LOAD_ID_MIN ? sound(audio, id) : NULL;
-    if (decoded && decoded->reader) {
+    if (upload && upload->finished == DECODE_PENDING) {
+      result = zx_utf8(runtime, "{\"pending\":true}");
+    } else if (decoded && decoded->reader) {
       result = reply(runtime, "{\"sound\":%.0f}", id);
       audio_upload_drop(upload);
     } else if (!upload || !upload->finished) {
@@ -2680,8 +2736,13 @@ static void dispose(void *state) {
   pthread_mutex_lock(&audio->lock);
   clear_mix(audio);
   audio->closing = 1;
+  audio->decoder_closing = 1;
+  pthread_cond_signal(&audio->decode_wake);
   pthread_cond_signal(&audio->wake);
   pthread_mutex_unlock(&audio->lock);
+  if (audio->decoder_started) {
+    pthread_join(audio->decoder, NULL);
+  }
   /* The mixer may still be opening the sound server stream, so join whenever
    * the thread exists, then release whatever stream it opened. */
   if (audio->started) {
@@ -2716,6 +2777,7 @@ static void dispose(void *state) {
 #endif
   pthread_mutex_destroy(&audio->lock);
   pthread_cond_destroy(&audio->wake);
+  pthread_cond_destroy(&audio->decode_wake);
   audio_upload_dispose(&audio->uploads);
   free(audio);
 }
@@ -2739,6 +2801,7 @@ void zx_audio_prepare(ZxRuntime *runtime, void *platform) {
   audio->listener_up[1] = 1;
   pthread_mutex_init(&audio->lock, NULL);
   pthread_cond_init(&audio->wake, NULL);
+  pthread_cond_init(&audio->decode_wake, NULL);
   pthread_mutex_init(&audio->recorder.lock, NULL);
   zx_register_service(runtime, "audio", call, audio, dispose);
   zx_register_value_service(runtime, "audio", exchange_mix, audio, NULL);
